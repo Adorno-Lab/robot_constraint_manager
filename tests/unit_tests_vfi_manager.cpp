@@ -1,0 +1,390 @@
+/*
+#    Copyright (c) 2024-2026 Adorno-Lab
+#
+#    robot_constraint_manager is free software: you can redistribute it and/or modify
+#    it under the terms of the GNU Lesser General Public License as published by
+#    the Free Software Foundation, either version 3 of the License, or
+#    (at your option) any later version.
+#
+#    robot_constraint_manager is distributed in the hope that it will be useful,
+#    but WITHOUT ANY WARRANTY; without even the implied warranty of
+#    MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+#    GNU Lesser General Public License for more details.
+#
+#    You should have received a copy of the GNU Lesser General Public License
+#    along with robot_constraint_manager.  If not, see <https://www.gnu.org/licenses/>.
+#
+# ################################################################
+#
+#   Author: Juan Jose Quiroz Omana (email: juanjose.quirozomana@manchester.ac.uk)
+#
+# ################################################################
+*/
+
+// Characterization tests of the VFI inequalities built by VFI_manager. Each row (A, b) is compared with a
+// reference computed from scratch: the distance Jacobian and the residual are obtained by central finite
+// differences of the distance function, so they do not depend on the DQ_Kinematics methods used by VFI_manager.
+// The tests cover the three paths that build VFIs: the build data (ENVIRONMENT_TO_ROBOT and ROBOT_TO_ROBOT),
+// and the deprecated add_vfi_constraint().
+
+#include <gtest/gtest.h>
+#include <dqrobotics/DQ.h>
+#include <dqrobotics/robots/FrankaEmikaPandaRobot.h>
+#include <dqrobotics/robot_modeling/DQ_SerialManipulatorMDH.h>
+#include <dqrobotics_extensions/robot_constraint_manager/vfi_manager.hpp>
+#include <algorithm>
+#include <cmath>
+#include <string>
+#include <vector>
+
+using namespace DQ_robotics;
+using namespace DQ_robotics_extensions;
+using namespace Eigen;
+
+namespace {
+
+using VFI_CLASS = VFI_Framework::VFI_CLASS;
+using DIRECTION = VFI_Framework::DIRECTION;
+
+struct EnvironmentCase{
+    std::string tag;
+    VFI_CLASS vfi_class;
+    DQ workspace_pose;
+    DQ workspace_attached_direction;
+    DQ robot_attached_direction;
+    DQ workspace_derivative;
+    double safe_distance;
+    double buffer;
+    double vfi_gain;
+};
+
+struct ReferenceRow{
+    RowVectorXd A;
+    double b;
+};
+
+class VFIManagerCharacterizationTest : public testing::Test {
+protected:
+    std::shared_ptr<DQ_SerialManipulatorMDH> robot_ =
+        std::make_shared<DQ_SerialManipulatorMDH>(FrankaEmikaPandaRobot::kinematics());
+    const int n_ = 7;
+    const VectorXd q_ = (VectorXd(7) << 0.1, -0.5, 0.2, -2.0, 0.3, 1.5, 0.4).finished();
+    const int joint_index_ = 6;
+    // The offset has a rotation, so the robot line is not aligned with the z-axis of the last frame.
+    const DQ offset_rotation_ = cos(0.15) + i_*sin(0.15);
+    const DQ offset_ = offset_rotation_ + 0.5*E_*(0.05*k_)*offset_rotation_;
+
+    const std::vector<DIRECTION> directions_ = {DIRECTION::RESTRICTED_ZONE, DIRECTION::SAFE_ZONE};
+
+    static constexpr double h_q_ = 1e-6;    // Finite-difference step in the configuration
+    static constexpr double h_t_ = 1e-3;    // Finite-difference step in time. The distances are at most quadratic in time.
+    static constexpr double tolerance_ = 1e-7;
+
+    std::vector<EnvironmentCase> environment_cases() const
+    {
+        const DQ r_plane = cos(0.3) + i_*sin(0.3);
+        const DQ r_line  = cos(0.2) + k_*sin(0.2);
+        const DQ r_angle = cos(0.1) + j_*sin(0.1);
+        return {
+            {"RPOINT_TO_POINT", VFI_CLASS::RPOINT_TO_POINT,
+             1 + 0.5*E_*(0.4*i_ + 0.2*j_ + 0.6*k_), k_, k_,
+             0.1*i_ - 0.2*j_ + 0.05*k_,                     // Point derivative
+             0.1, 0.02, 2.0},
+            {"RPOINT_TO_PLANE", VFI_CLASS::RPOINT_TO_PLANE,
+             r_plane + 0.5*E_*(0.1*k_)*r_plane, k_, k_,
+             0.1*i_ + E_*0.05,                              // Plane derivative: n_dot + E_*d_dot
+             0.05, 0.01, 1.5},
+            {"RPOINT_TO_LINE", VFI_CLASS::RPOINT_TO_LINE,
+             r_line + 0.5*E_*(0.5*i_)*r_line, j_, k_,
+             0.1*k_ + E_*(0.05*i_ - 0.02*j_),               // Line derivative: l_dot + E_*m_dot
+             0.1, 0.01, 2.0},
+            {"RLINE_TO_LINE_ANGLE", VFI_CLASS::RLINE_TO_LINE_ANGLE,
+             r_angle, k_, k_,
+             0.1*i_ + 0.05*j_,                              // Line direction derivative
+             20.0, 2.0, 1.0},                               // safe_distance and buffer in degrees
+        };
+    }
+
+    DQ robot_pose(const VectorXd& q) const
+    {
+        return robot_->fkm(q, joint_index_)*offset_;
+    }
+
+    static DQ rotate(const DQ& pose, const DQ& direction)
+    {
+        return pose.P()*direction*pose.P().conj();
+    }
+
+    // The function constrained by the VFI: the squared distance for RPOINT_TO_POINT and RPOINT_TO_LINE, the
+    // distance for RPOINT_TO_PLANE, and f = ||lz - l||^2 for RLINE_TO_LINE_ANGLE. The workspace primitive is
+    // moved to its value at time tau, using the workspace derivative.
+    double distance_function(const EnvironmentCase& c, const VectorXd& q, const double& tau) const
+    {
+        const DQ x = robot_pose(q);
+        const DQ t = x.translation();
+        const DQ& xw = c.workspace_pose;
+        const DQ& dw = c.workspace_derivative;
+        switch (c.vfi_class) {
+        case VFI_CLASS::RPOINT_TO_POINT:
+        {
+            const DQ p = xw.translation() + tau*dw;
+            return vec4(t - p).squaredNorm();
+        }
+        case VFI_CLASS::RPOINT_TO_PLANE:
+        {
+            const DQ n0 = rotate(xw, c.workspace_attached_direction);
+            const double d0 = vec4(xw.translation()).dot(vec4(n0));
+            const DQ n = n0 + tau*P(dw);
+            const double d = d0 + tau*vec4(D(dw))(0);
+            return vec4(t).dot(vec4(n)) - d;
+        }
+        case VFI_CLASS::RPOINT_TO_LINE:
+        {
+            const DQ l0 = rotate(xw, c.workspace_attached_direction);
+            const DQ m0 = cross(xw.translation(), l0);
+            const DQ l = l0 + tau*P(dw);
+            const DQ m = m0 + tau*D(dw);
+            return vec4(cross(t, l) - m).squaredNorm();
+        }
+        case VFI_CLASS::RLINE_TO_LINE_ANGLE:
+        {
+            const DQ lz = rotate(x, c.robot_attached_direction);
+            const DQ l = rotate(xw, c.workspace_attached_direction) + tau*dw;
+            return vec4(lz - l).squaredNorm();
+        }
+        default:
+            throw std::runtime_error("distance_function: unsupported VFI class");
+        }
+    }
+
+    // Converts a safe distance or a buffer to the units of the constrained function.
+    static double to_function_units(const VFI_CLASS& vfi_class, const double& value)
+    {
+        switch (vfi_class) {
+        case VFI_CLASS::RPOINT_TO_POINT:
+        case VFI_CLASS::RPOINT_TO_LINE:
+            return value*value;
+        case VFI_CLASS::RPOINT_TO_PLANE:
+            return value;
+        case VFI_CLASS::RLINE_TO_LINE_ANGLE:
+            return 2 - 2*cos(value*(M_PI/180));
+        default:
+            throw std::runtime_error("to_function_units: unsupported VFI class");
+        }
+    }
+
+    template<typename F>
+    RowVectorXd finite_difference_jacobian(const F& f) const
+    {
+        RowVectorXd J(n_);
+        for (int i = 0; i < n_; i++)
+        {
+            const VectorXd dq = h_q_*VectorXd::Unit(n_, i);
+            J(i) = (f(q_ + dq) - f(q_ - dq))/(2*h_q_);
+        }
+        return J;
+    }
+
+    ReferenceRow reference_row(const EnvironmentCase& c, const DIRECTION& direction, const double& buffer) const
+    {
+        const RowVectorXd Jd = finite_difference_jacobian([&](const VectorXd& q){ return distance_function(c, q, 0); });
+        double residual = (distance_function(c, q_, h_t_) - distance_function(c, q_, -h_t_))/(2*h_t_);
+        // Current behaviour: VFI_manager passes -workspace_derivative to line_to_line_angle_residual(), so the
+        // residual of RLINE_TO_LINE_ANGLE has the opposite sign of the time derivative of f.
+        if (c.vfi_class == VFI_CLASS::RLINE_TO_LINE_ANGLE)
+            residual = -residual;
+        const double error = distance_function(c, q_, 0) - to_function_units(c.vfi_class, c.safe_distance);
+        const double function_buffer = to_function_units(c.vfi_class, buffer);
+        if (direction == DIRECTION::RESTRICTED_ZONE)
+            return {-Jd, c.vfi_gain*(error - function_buffer) + residual};
+        return {Jd, -(c.vfi_gain*(error + function_buffer) + residual)};
+    }
+
+    VFI_manager::VFI_BUILD_DATA environment_build_data(const EnvironmentCase& c, const DIRECTION& direction) const
+    {
+        VFI_manager::VFI_BUILD_DATA data;
+        data.vfi_type = VFI_Framework::VFI_TYPE::ENVIRONMENT_TO_ROBOT;
+        data.vfi_class = c.vfi_class;
+        data.direction = direction;
+        data.safe_distance = c.safe_distance;
+        data.buffer = c.buffer;
+        data.vfi_gain = c.vfi_gain;
+        data.joint_index_one = joint_index_;
+        data.joint_index_two = -1;
+        data.robot_index_one = 0;
+        data.robot_index_two = -1;
+        data.primitive_offsets_one = {offset_};
+        data.primitive_offsets_two = {DQ(-1)};
+        data.robot_attached_direction = c.robot_attached_direction;
+        data.environment_attached_direction = c.workspace_attached_direction;
+        data.workspace_derivative = c.workspace_derivative;
+        data.environment_poses = {c.workspace_pose};
+        data.tag = c.tag;
+        return data;
+    }
+
+    void expect_single_row(const std::tuple<MatrixXd, VectorXd>& constraints, const ReferenceRow& reference) const
+    {
+        const auto& [A, b] = constraints;
+        ASSERT_EQ(A.rows(), 1);
+        ASSERT_EQ(A.cols(), n_);
+        ASSERT_EQ(b.size(), 1);
+        EXPECT_LT((A.row(0) - reference.A).cwiseAbs().maxCoeff(), tolerance_)
+            << "A = " << A << "\nreference = " << reference.A;
+        EXPECT_NEAR(b(0), reference.b, tolerance_);
+    }
+
+    // Robot-to-robot case: a point attached to the second joint and a point attached to the last joint.
+    const int joint_index_two_ = 1;
+    const DQ offset_two_ = 1 + 0.5*E_*(-0.1*k_);
+
+    double robot_to_robot_squared_distance(const VectorXd& q) const
+    {
+        const DQ t1 = (robot_->fkm(q, joint_index_two_)*offset_two_).translation();
+        const DQ t2 = robot_pose(q).translation();
+        return vec4(t1 - t2).squaredNorm();
+    }
+
+    VFI_manager::VFI_BUILD_DATA robot_to_robot_build_data() const
+    {
+        VFI_manager::VFI_BUILD_DATA data;
+        data.vfi_type = VFI_Framework::VFI_TYPE::ROBOT_TO_ROBOT;
+        data.vfi_class = VFI_CLASS::RPOINT_TO_POINT;
+        // Current behaviour: ROBOT_TO_ROBOT ignores the direction and the buffer. They are set to values that
+        // would change the constraint if they were used.
+        data.direction = DIRECTION::SAFE_ZONE;
+        data.safe_distance = 0.3;
+        data.buffer = 0.05;
+        data.vfi_gain = 1.5;
+        data.joint_index_one = joint_index_two_;
+        data.joint_index_two = joint_index_;
+        data.robot_index_one = 0;
+        data.robot_index_two = 0;
+        data.primitive_offsets_one = {offset_two_};
+        data.primitive_offsets_two = {offset_};
+        data.robot_attached_direction = DQ(-1);
+        data.environment_attached_direction = DQ(-1);
+        data.workspace_derivative = DQ(0);
+        data.environment_poses = {DQ(-1)};
+        data.tag = "R2R";
+        return data;
+    }
+};
+
+//----------------------Inequalities----------------------------------------
+
+TEST_F(VFIManagerCharacterizationTest, BuildDataEnvironmentToRobotMatchesReference)
+{
+    for (const auto& c : environment_cases())
+    {
+        for (const auto& direction : directions_)
+        {
+            SCOPED_TRACE(c.tag + " " + VFI_Framework::map_vfiDirection_to_string(direction));
+            VFI_manager vfi_manager(n_);
+            vfi_manager.add_vfi_constraint(environment_build_data(c, direction), 0, robot_, q_, robot_, q_);
+            expect_single_row(vfi_manager.get_inequality_constraints(), reference_row(c, direction, c.buffer));
+        }
+    }
+}
+
+TEST_F(VFIManagerCharacterizationTest, DeprecatedAddVfiConstraintMatchesReference)
+{
+    const DQ x = robot_pose(q_);
+    const MatrixXd J = haminus8(offset_)*robot_->pose_jacobian(q_, joint_index_);
+    for (const auto& c : environment_cases())
+    {
+        for (const auto& direction : directions_)
+        {
+            SCOPED_TRACE(c.tag + " " + VFI_Framework::map_vfiDirection_to_string(direction));
+            VFI_manager vfi_manager(n_);
+#pragma GCC diagnostic push
+#pragma GCC diagnostic ignored "-Wdeprecated-declarations"
+            vfi_manager.add_vfi_constraint(c.tag, 0, direction, c.vfi_class, c.safe_distance, c.vfi_gain,
+                                           J, x, c.robot_attached_direction,
+                                           c.workspace_pose, c.workspace_attached_direction, c.workspace_derivative);
+#pragma GCC diagnostic pop
+            // The deprecated method does not use a buffer.
+            expect_single_row(vfi_manager.get_inequality_constraints(), reference_row(c, direction, 0.0));
+        }
+    }
+}
+
+TEST_F(VFIManagerCharacterizationTest, BuildDataRobotToRobotMatchesReference)
+{
+    const auto data = robot_to_robot_build_data();
+    VFI_manager vfi_manager(n_);
+    vfi_manager.add_vfi_constraint(data, 0, robot_, q_, robot_, q_);
+
+    const RowVectorXd Jd = finite_difference_jacobian([&](const VectorXd& q){ return robot_to_robot_squared_distance(q); });
+    const double error = robot_to_robot_squared_distance(q_) - data.safe_distance*data.safe_distance;
+    expect_single_row(vfi_manager.get_inequality_constraints(), {-Jd, data.vfi_gain*error});
+}
+
+//----------------------Log data----------------------------------------
+
+TEST_F(VFIManagerCharacterizationTest, LogDataMatchesReference)
+{
+    for (const auto& c : environment_cases())
+    {
+        SCOPED_TRACE(c.tag);
+        VFI_manager vfi_manager(n_);
+        vfi_manager.add_vfi_constraint(environment_build_data(c, DIRECTION::RESTRICTED_ZONE), 0, robot_, q_, robot_, q_);
+        const auto [distance, square_distance, distance_error, square_distance_error, angle, vfi_class] =
+            vfi_manager.get_vfi_log_data(c.tag);
+
+        const double value = distance_function(c, q_, 0);
+        switch (c.vfi_class) {
+        case VFI_CLASS::RPOINT_TO_POINT:
+        case VFI_CLASS::RPOINT_TO_LINE:
+            EXPECT_NEAR(distance, std::sqrt(value), 1e-12);
+            EXPECT_NEAR(square_distance, value, 1e-12);
+            EXPECT_NEAR(distance_error, std::sqrt(value) - c.safe_distance, 1e-12);
+            EXPECT_NEAR(square_distance_error, value - c.safe_distance*c.safe_distance, 1e-12);
+            EXPECT_EQ(angle, -1);
+            // Current behaviour: RPOINT_TO_LINE is logged as RPOINT_TO_POINT.
+            EXPECT_EQ(vfi_class, "RPOINT_TO_POINT");
+            break;
+        case VFI_CLASS::RPOINT_TO_PLANE:
+            EXPECT_NEAR(distance, value, 1e-12);
+            EXPECT_NEAR(square_distance, value*value, 1e-12);
+            EXPECT_NEAR(distance_error, value - c.safe_distance, 1e-12);
+            EXPECT_EQ(square_distance_error, -1);
+            EXPECT_EQ(angle, -1);
+            EXPECT_EQ(vfi_class, "RPOINT_TO_PLANE");
+            break;
+        case VFI_CLASS::RLINE_TO_LINE_ANGLE:
+        {
+            const double cos_phi = vec4(rotate(robot_pose(q_), c.robot_attached_direction))
+                                       .dot(vec4(rotate(c.workspace_pose, c.workspace_attached_direction)));
+            EXPECT_NEAR(distance, value, 1e-12);
+            EXPECT_EQ(square_distance, -1);
+            EXPECT_NEAR(distance_error, value - to_function_units(c.vfi_class, c.safe_distance), 1e-12);
+            EXPECT_EQ(square_distance_error, -1);
+            EXPECT_NEAR(angle, std::acos(std::clamp(cos_phi, -1.0, 1.0)), 1e-10);
+            EXPECT_EQ(vfi_class, "RLINE_TO_LINE_ANGLE");
+            break;
+        }
+        default:
+            FAIL() << "Unexpected VFI class";
+        }
+    }
+}
+
+TEST_F(VFIManagerCharacterizationTest, LogDataRobotToRobotMatchesReference)
+{
+    const auto data = robot_to_robot_build_data();
+    VFI_manager vfi_manager(n_);
+    vfi_manager.add_vfi_constraint(data, 0, robot_, q_, robot_, q_);
+    const auto [distance, square_distance, distance_error, square_distance_error, angle, vfi_class] =
+        vfi_manager.get_vfi_log_data(data.tag);
+
+    const double value = robot_to_robot_squared_distance(q_);
+    EXPECT_NEAR(distance, std::sqrt(value), 1e-12);
+    EXPECT_NEAR(square_distance, value, 1e-12);
+    EXPECT_NEAR(distance_error, std::sqrt(value) - data.safe_distance, 1e-12);
+    EXPECT_NEAR(square_distance_error, value - data.safe_distance*data.safe_distance, 1e-12);
+    EXPECT_EQ(angle, -1);
+    EXPECT_EQ(vfi_class, "RPOINT_TO_POINT");
+}
+
+}

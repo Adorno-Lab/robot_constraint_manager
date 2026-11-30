@@ -111,7 +111,8 @@ target_link_libraries(unit_tests
 # Unit tests for version 3 configuration files. CoppeliaSim is not required.
 add_executable(unit_tests_v3
     tests/unit_tests_v3.cpp
-    tests/unit_tests_v3_generator.cpp)
+    tests/unit_tests_v3_generator.cpp
+    tests/unit_tests_vfi_manager.cpp)
 
 target_compile_definitions(unit_tests_v3 PRIVATE
     V3_TEST_CONFIG_FILE="${CMAKE_CURRENT_SOURCE_DIR}/tests/cfg/vfi_constraints_v3.yaml")
