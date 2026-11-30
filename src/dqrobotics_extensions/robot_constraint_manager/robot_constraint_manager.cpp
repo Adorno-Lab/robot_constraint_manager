@@ -67,7 +67,7 @@ RobotConstraintManager::RobotConstraintManager(const std::shared_ptr<DQ_Coppelia
 {
     impl_ = std::make_shared<RobotConstraintManager::Impl>();
 
-    VFI_M_ = std::make_shared<DQ_robotics_extensions::VFI_manager>(robot->get_dim_configuration_space());
+    VFI_M_ = std::make_shared<DQ_robotics_extensions::VFI_manager>(robot->get_dim_configuration_space(), level_);
     _initial_settings();
 }
 
@@ -99,7 +99,7 @@ RobotConstraintManager::RobotConstraintManager(const std::shared_ptr<DQ_Coppelia
     configuration_limit_constraint_gain_{1},
     verbosity_{verbosity}
 {
-    VFI_M_ = std::make_shared<DQ_robotics_extensions::VFI_manager>(robot->get_dim_configuration_space());
+    VFI_M_ = std::make_shared<DQ_robotics_extensions::VFI_manager>(robot->get_dim_configuration_space(), level_);
     try {
         config_file_reader_->load_data(config_path_);
     } catch (const std::exception& e) {
@@ -156,7 +156,7 @@ RobotConstraintManager::RobotConstraintManager(const std::shared_ptr<DQ_Kinemati
     if (!config_file_reader_)
         throw std::runtime_error("RobotConstraintManager: The config_file_reader cannot be a null pointer.");
 
-    VFI_M_ = std::make_shared<DQ_robotics_extensions::VFI_manager>(robot_->get_dim_configuration_space());
+    VFI_M_ = std::make_shared<DQ_robotics_extensions::VFI_manager>(robot_->get_dim_configuration_space(), level_);
     try {
         config_file_reader_->load_data(config_path_);
     } catch (const std::exception& e) {

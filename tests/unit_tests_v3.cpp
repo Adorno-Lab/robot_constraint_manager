@@ -162,6 +162,17 @@ TEST_F(RobotConstraintManagerV3Test, RejectsNullPointers)
     EXPECT_THROW(RobotConstraintManager(robot_, nullptr, config_file_), std::runtime_error);
 }
 
+TEST_F(RobotConstraintManagerV3Test, RejectsAccelerationLevel)
+{
+    // Second-order VFIs are not supported yet. The level must reach the VFI_manager, which rejects it,
+    // instead of silently building first-order constraints.
+    EXPECT_THROW(RobotConstraintManager(robot_, std::make_shared<VFIConfigurationFileYaml>(), config_file_,
+                                        false, VFI_Framework::LEVEL::ACCELERATIONS),
+                 std::runtime_error);
+    EXPECT_NO_THROW(RobotConstraintManager(robot_, std::make_shared<VFIConfigurationFileYaml>(), config_file_,
+                                           false, VFI_Framework::LEVEL::VELOCITIES));
+}
+
 //----------------------Build data----------------------------------------
 
 TEST_F(RobotConstraintManagerV3Test, BuildsEnvironmentToRobotData)
