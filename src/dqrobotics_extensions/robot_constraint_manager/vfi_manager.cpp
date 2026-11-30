@@ -139,6 +139,20 @@ void VFI_manager::_add_vfi_constraint(const MatrixXd& Jd,
 }
 
 /**
+ * @brief VFI_manager::_add_vfi_constraint adds the inequality constraint of a VFI in the stack. This is the only
+ *              place where the inequality is assembled from the geometry of the VFI.
+ * @param data The geometry of the VFI. For instance, the output of _compute_environment_to_robot_data().
+ * @param vfi_gain The proportional gain
+ * @param direction Use RESTRICTED_ZONE, or  SAFE_ZONE to define the VFI behaviour.
+ */
+void VFI_manager::_add_vfi_constraint(const VFI_DISTANCE_DATA &data,
+                                      const double &vfi_gain,
+                                      const DIRECTION &direction)
+{
+    _add_vfi_constraint(data.Jd, vfi_gain, data.error, data.residual, direction, data.buffer);
+}
+
+/**
  * @brief VFI_manager::_check_vector_initialization throws an exception with a custom message if
  *                     the given vector is not initialized.
  * @param q The vector to be checked.
@@ -197,6 +211,290 @@ void VFI_manager::add_inequality_constraint(const MatrixXd &A, const VectorXd &b
 
 
 /**
+ * @brief VFI_manager::_compute_rpoint_to_point computes the geometry of the VFI between a point attached
+ *              to the robot and a workspace point. The VFI uses the square distance.
+ * @param robot_pose The pose of the frame attached to the robot point.
+ * @param robot_pose_jacobian The pose Jacobian of robot_pose.
+ * @param workspace_pose The pose of the workspace point.
+ * @param workspace_derivative The time derivative of the workspace point.
+ * @param safe_distance The safe distance.
+ * @param buffer The buffer distance.
+ * @return The geometry of the VFI. The error and the buffer are square distances.
+ */
+VFI_manager::VFI_DISTANCE_DATA VFI_manager::_compute_rpoint_to_point(const DQ &robot_pose,
+                                                                     const MatrixXd &robot_pose_jacobian,
+                                                                     const DQ &workspace_pose,
+                                                                     const DQ &workspace_derivative,
+                                                                     const double &safe_distance,
+                                                                     const double &buffer) const
+{
+    const double square_safe_distance = pow(safe_distance, 2);
+    const DQ p = robot_pose.translation();
+    const DQ p_ = workspace_pose.translation();
+    const MatrixXd Jt     = DQ_Kinematics::translation_jacobian(robot_pose_jacobian, robot_pose);
+    const double square_d = DQ_Geometry::point_to_point_squared_distance(p, p_);
+    const double square_error = square_d- square_safe_distance;
+
+    VFI_DISTANCE_DATA data;
+    data.Jd       = DQ_Kinematics::point_to_point_distance_jacobian(Jt, p, p_);
+    data.error    = square_error;
+    data.buffer   = pow(buffer, 2);
+    data.residual = DQ_Kinematics::point_to_point_residual(p, p_, workspace_derivative);
+    //#############-log data-###############
+    const double d = std::sqrt(square_d);
+    data.log.vfi_class = VFI_CLASS::RPOINT_TO_POINT;
+    data.log.distance = d;
+    data.log.square_distance = square_d;
+    data.log.distance_error = d-safe_distance;
+    data.log.square_distance_error = square_error;
+    data.log.line_to_line_angle_rad = -1;
+    //######################################
+    return data;
+}
+
+/**
+ * @brief VFI_manager::_compute_rpoint_to_plane computes the geometry of the VFI between a point attached
+ *              to the robot and a workspace plane.
+ * @param robot_pose The pose of the frame attached to the robot point.
+ * @param robot_pose_jacobian The pose Jacobian of robot_pose.
+ * @param workspace_pose The pose of the frame attached to the workspace plane.
+ * @param workspace_attached_direction The normal of the plane, expressed in the frame of workspace_pose.
+ * @param workspace_derivative The time derivative of the workspace plane.
+ * @param safe_distance The safe distance.
+ * @param buffer The buffer distance.
+ * @return The geometry of the VFI.
+ */
+VFI_manager::VFI_DISTANCE_DATA VFI_manager::_compute_rpoint_to_plane(const DQ &robot_pose,
+                                                                     const MatrixXd &robot_pose_jacobian,
+                                                                     const DQ &workspace_pose,
+                                                                     const DQ &workspace_attached_direction,
+                                                                     const DQ &workspace_derivative,
+                                                                     const double &safe_distance,
+                                                                     const double &buffer) const
+{
+    const DQ p = robot_pose.translation();
+    const DQ& x_ = workspace_pose;
+    const DQ plane_normal = x_.P()*workspace_attached_direction*x_.P().conj();
+    const DQ plane_point =  x_.translation();
+    const DQ workspace_plane  = plane_normal + E_*dot(plane_point, plane_normal);
+    const MatrixXd Jt     =  DQ_Kinematics::translation_jacobian(robot_pose_jacobian, robot_pose);
+    const double d = DQ_Geometry::point_to_plane_distance(p, workspace_plane);
+    const double error = d - safe_distance;
+
+    VFI_DISTANCE_DATA data;
+    data.Jd       = DQ_Kinematics::point_to_plane_distance_jacobian(Jt, p, workspace_plane);
+    data.error    = error;
+    data.buffer   = buffer;
+    data.residual = DQ_Kinematics::point_to_plane_residual(p, workspace_derivative);
+    //#############-log data-###############
+    data.log.vfi_class = VFI_CLASS::RPOINT_TO_PLANE;
+    data.log.distance = d;
+    data.log.square_distance = d*d;
+    data.log.distance_error = error;
+    data.log.square_distance_error = -1;
+    data.log.line_to_line_angle_rad = -1;
+    //######################################
+    return data;
+}
+
+/**
+ * @brief VFI_manager::_compute_rpoint_to_line computes the geometry of the VFI between a point attached
+ *              to the robot and a workspace line. The VFI uses the square distance.
+ * @param robot_pose The pose of the frame attached to the robot point.
+ * @param robot_pose_jacobian The pose Jacobian of robot_pose.
+ * @param workspace_pose The pose of the frame attached to the workspace line.
+ * @param workspace_attached_direction The direction of the line, expressed in the frame of workspace_pose.
+ * @param workspace_derivative The time derivative of the workspace line.
+ * @param safe_distance The safe distance.
+ * @param buffer The buffer distance.
+ * @return The geometry of the VFI. The error and the buffer are square distances.
+ */
+VFI_manager::VFI_DISTANCE_DATA VFI_manager::_compute_rpoint_to_line(const DQ &robot_pose,
+                                                                    const MatrixXd &robot_pose_jacobian,
+                                                                    const DQ &workspace_pose,
+                                                                    const DQ &workspace_attached_direction,
+                                                                    const DQ &workspace_derivative,
+                                                                    const double &safe_distance,
+                                                                    const double &buffer) const
+{
+    const DQ& x= workspace_pose;
+    const DQ l_= (x.P())*workspace_attached_direction*(x.P().conj());
+    const DQ p_= x.translation();
+    const DQ workspace_line = l_ + E_*cross(p_, l_);
+    const double square_safe_distance = pow(safe_distance, 2);
+    const DQ p = robot_pose.translation();
+    const MatrixXd Jt =  DQ_Kinematics::translation_jacobian(robot_pose_jacobian, robot_pose);
+    const double square_d = DQ_Geometry::point_to_line_squared_distance(p, workspace_line);
+    const double square_error = square_d - square_safe_distance;
+
+    VFI_DISTANCE_DATA data;
+    data.Jd       = DQ_Kinematics::point_to_line_distance_jacobian(Jt, p, workspace_line);
+    data.error    = square_error;
+    data.buffer   = pow(buffer, 2);
+    data.residual = DQ_Kinematics::point_to_line_residual(p, workspace_line, workspace_derivative);
+    //#############-log data-###############
+    const double d = std::sqrt(square_d);
+    data.log.vfi_class = VFI_CLASS::RPOINT_TO_POINT; // As in the previous implementation, this class is logged as RPOINT_TO_POINT.
+    data.log.distance = d;
+    data.log.square_distance = square_d;
+    data.log.distance_error = d-safe_distance;
+    data.log.square_distance_error = square_error;
+    data.log.line_to_line_angle_rad = -1;
+    //######################################
+    return data;
+}
+
+/**
+ * @brief VFI_manager::_compute_rline_to_line_angle computes the geometry of the VFI that constrains the angle
+ *              between a line attached to the robot and a workspace line. This is an implementation of the Cone primitive in
+ *              J. J. Quiroz-Omaña and B. V. Adorno,
+ *              Whole-Body Control With (Self) Collision Avoidance Using Vector Field Inequalities,
+ *              in IEEE Robotics and Automation Letters, vol. 4, no. 4, pp. 4048-4053, Oct. 2019, doi: 10.1109/LRA.2019.2928783.
+ * @param robot_pose The pose of the frame attached to the robot line.
+ * @param robot_pose_jacobian The pose Jacobian of robot_pose.
+ * @param robot_attached_direction The direction of the robot line, expressed in the frame of robot_pose.
+ * @param workspace_pose The pose of the frame attached to the workspace line.
+ * @param workspace_attached_direction The direction of the workspace line, expressed in the frame of workspace_pose.
+ * @param workspace_derivative The time derivative of the workspace line.
+ * @param safe_distance The safe angle in degrees.
+ * @param buffer The buffer angle in degrees.
+ * @return The geometry of the VFI. The error and the buffer are expressed with f(phi) = 2-2*cos(phi).
+ */
+VFI_manager::VFI_DISTANCE_DATA VFI_manager::_compute_rline_to_line_angle(const DQ &robot_pose,
+                                                                         const MatrixXd &robot_pose_jacobian,
+                                                                         const DQ &robot_attached_direction,
+                                                                         const DQ &workspace_pose,
+                                                                         const DQ &workspace_attached_direction,
+                                                                         const DQ &workspace_derivative,
+                                                                         const double &safe_distance,
+                                                                         const double &buffer) const
+{
+    const DQ workspace_line = (workspace_pose.P())*workspace_attached_direction*(workspace_pose.P().conj());
+    const double safe_angle = safe_distance*(pi/180);  //Convert to radians
+    const double buffer_angle = buffer*(pi/180);  //Convert to radians
+    const DQ& robot_line_direction = robot_attached_direction;
+    const MatrixXd Jl = DQ_Kinematics::line_jacobian(robot_pose_jacobian, robot_pose,robot_line_direction);
+    const DQ r = robot_pose.P();
+    const DQ robot_line = r*(robot_line_direction)*r.conj();
+    const double fsafe   = 2-2*cos(safe_angle);
+    // Not DQ_Geometry::line_to_line_angle(): its acos has no clamp, so it gives NaN when the lines coincide.
+    const double phi = std::atan2(vec4(cross(robot_line, workspace_line)).norm(),
+                                  static_cast<double>(dot(robot_line, workspace_line)));
+    const double f = vec4(robot_line - workspace_line).squaredNorm();   // = 2 - 2 cos(phi), without acos
+    const double ferror = f-fsafe;
+
+    VFI_DISTANCE_DATA data;
+    data.Jd       = DQ_Kinematics::line_to_line_angle_jacobian(Jl,robot_line,workspace_line);
+    data.error    = ferror;
+    data.buffer   = 2-2*cos(buffer_angle);
+    data.residual = DQ_Kinematics::line_to_line_angle_residual(robot_line,workspace_line,-workspace_derivative);
+    //#############-log data-###############
+    data.log.vfi_class = VFI_CLASS::RLINE_TO_LINE_ANGLE;
+    data.log.distance = f;
+    data.log.square_distance = -1;
+    data.log.distance_error = ferror;
+    data.log.square_distance_error = -1;
+    data.log.line_to_line_angle_rad = phi;
+    //######################################
+    return data;
+}
+
+/**
+ * @brief VFI_manager::_compute_rpoint_to_rpoint computes the geometry of the VFI between two points attached
+ *              to the robot. The VFI uses the square distance, and it does not use a buffer.
+ * @param robot_pose_one The pose of the frame attached to the first robot point.
+ * @param robot_pose_jacobian_one The pose Jacobian of robot_pose_one.
+ * @param robot_pose_two The pose of the frame attached to the second robot point.
+ * @param robot_pose_jacobian_two The pose Jacobian of robot_pose_two.
+ * @param safe_distance The safe distance.
+ * @return The geometry of the VFI. The error is a square distance.
+ */
+VFI_manager::VFI_DISTANCE_DATA VFI_manager::_compute_rpoint_to_rpoint(const DQ &robot_pose_one,
+                                                                      const MatrixXd &robot_pose_jacobian_one,
+                                                                      const DQ &robot_pose_two,
+                                                                      const MatrixXd &robot_pose_jacobian_two,
+                                                                      const double &safe_distance) const
+{
+    const double square_safe_distance = pow(safe_distance, 2);
+    const DQ& x1 = robot_pose_one;
+    const DQ& x2 = robot_pose_two;
+    const MatrixXd& J1 = robot_pose_jacobian_one;
+    const MatrixXd& J2 = robot_pose_jacobian_two;
+    const DQ t1 = x1.translation();
+    const DQ t2 = x2.translation();
+    const MatrixXd Jt1 = DQ_robotics_extensions::Numpy::resize(DQ_Kinematics::translation_jacobian(J1, x1), 4, dim_configuration_);
+    const MatrixXd Jt2 = DQ_robotics_extensions::Numpy::resize(DQ_Kinematics::translation_jacobian(J2, x2), 4, dim_configuration_);
+    const double square_d = DQ_Geometry::point_to_point_squared_distance(t1, t2);
+    const double square_error = square_d- square_safe_distance;
+
+    VFI_DISTANCE_DATA data;
+    data.Jd       = 2*vec4(x1.translation()-x2.translation()).transpose()*(Jt1-Jt2);
+    data.error    = square_error;
+    data.buffer   = 0;
+    data.residual = 0;
+    //#############-log data-###############
+    const double d = std::sqrt(square_d);
+    data.log.vfi_class = VFI_CLASS::RPOINT_TO_POINT;
+    data.log.distance = d;
+    data.log.square_distance = square_d;
+    data.log.distance_error = d-safe_distance;
+    data.log.square_distance_error = square_error;
+    data.log.line_to_line_angle_rad = -1;
+    //######################################
+    return data;
+}
+
+/**
+ * @brief VFI_manager::_compute_environment_to_robot_data computes the geometry of a VFI between a primitive
+ *              attached to the robot and a workspace primitive.
+ * @param vfi_class The VFI class.
+ * @param robot_pose The pose of the frame attached to the robot primitive.
+ * @param robot_pose_jacobian The pose Jacobian of robot_pose.
+ * @param robot_attached_direction The attached direction of the robot primitive.
+ * @param workspace_pose The pose of the workspace primitive.
+ * @param workspace_attached_direction The attached direction of the workspace primitive.
+ * @param workspace_derivative The time derivative of the workspace primitive.
+ * @param safe_distance The safe distance (in degrees for RLINE_TO_LINE_ANGLE).
+ * @param buffer The buffer (in degrees for RLINE_TO_LINE_ANGLE).
+ * @return The geometry of the VFI.
+ */
+VFI_manager::VFI_DISTANCE_DATA VFI_manager::_compute_environment_to_robot_data(const VFI_CLASS &vfi_class,
+                                                                               const DQ &robot_pose,
+                                                                               const MatrixXd &robot_pose_jacobian,
+                                                                               const DQ &robot_attached_direction,
+                                                                               const DQ &workspace_pose,
+                                                                               const DQ &workspace_attached_direction,
+                                                                               const DQ &workspace_derivative,
+                                                                               const double &safe_distance,
+                                                                               const double &buffer) const
+{
+    switch(vfi_class)
+    {
+    case VFI_CLASS::RPOINT_TO_POINT:
+        return _compute_rpoint_to_point(robot_pose, robot_pose_jacobian,
+                                        workspace_pose, workspace_derivative,
+                                        safe_distance, buffer);
+    case VFI_CLASS::RPOINT_TO_PLANE:
+        return _compute_rpoint_to_plane(robot_pose, robot_pose_jacobian,
+                                        workspace_pose, workspace_attached_direction, workspace_derivative,
+                                        safe_distance, buffer);
+    case VFI_CLASS::RPOINT_TO_LINE:
+        return _compute_rpoint_to_line(robot_pose, robot_pose_jacobian,
+                                       workspace_pose, workspace_attached_direction, workspace_derivative,
+                                       safe_distance, buffer);
+    case VFI_CLASS::RLINE_TO_LINE_ANGLE:
+        return _compute_rline_to_line_angle(robot_pose, robot_pose_jacobian, robot_attached_direction,
+                                            workspace_pose, workspace_attached_direction, workspace_derivative,
+                                            safe_distance, buffer);
+    case VFI_CLASS::RLINE_TO_LINE:
+        throw std::runtime_error("VFI_CLASS::RLINE_TO_LINE is unsupported");
+    case VFI_CLASS::RLINE_TO_POINT:
+        throw std::runtime_error("VFI_CLASS::RLINE_TO_POINT is unsupported");
+    }
+    throw std::runtime_error("VFI_manager::_compute_environment_to_robot_data: Wrong VFI class!");
+}
+
+/**
  * @brief VFI_manager::add_vfi_rpoint_to_rpoint builds a rpoint-to-rpoint VFI constraint and adds it to the constraint stack matrix.
  *
  *                                      The VFIs are based on:
@@ -219,39 +517,13 @@ void VFI_manager::add_vfi_rpoint_to_rpoint(const std::string &tag,
                                            const std::tuple<MatrixXd, DQ> &robot_pose_jacobian_and_pose_one,
                                            const std::tuple<MatrixXd, DQ> &robot_pose_jacobian_and_pose_two)
 {
-    const double square_safe_distance = pow(safe_distance, 2);
-    const MatrixXd robot_pose_jacobian_one = std::get<0>(robot_pose_jacobian_and_pose_one);
-    const DQ robot_pose_one = std::get<1>(robot_pose_jacobian_and_pose_one);
-    const MatrixXd robot_pose_jacobian_two = std::get<0>(robot_pose_jacobian_and_pose_two);
-    const DQ robot_pose_two = std::get<1>(robot_pose_jacobian_and_pose_two);
-
-    const DQ& x1 = robot_pose_one;
-    const DQ& x2 = robot_pose_two;
-    const MatrixXd& J1 = robot_pose_jacobian_one;
-    const MatrixXd& J2 = robot_pose_jacobian_two;
-    const DQ t1 = x1.translation();
-    const DQ t2 = x2.translation();
-    const MatrixXd Jt1 = DQ_robotics_extensions::Numpy::resize(DQ_Kinematics::translation_jacobian(J1, x1), 4, dim_configuration_);
-    const MatrixXd Jt2 = DQ_robotics_extensions::Numpy::resize(DQ_Kinematics::translation_jacobian(J2, x2), 4, dim_configuration_);
-
-    const MatrixXd Jd = 2*vec4(x1.translation()-x2.translation()).transpose()*(Jt1-Jt2);
-
-    const double square_d = DQ_Geometry::point_to_point_squared_distance(t1, t2);
-    const double residual = 0;
-    const double square_error = square_d- square_safe_distance;
-    VectorXd b = DQ_robotics_extensions::CVectorXd({vfi_gain*(square_error) + residual});
-    _add_vfi_constraint(Jd, b, VFI_Framework::DIRECTION::RESTRICTED_ZONE);
-    //#############-log data-###############
-    const double d = std::sqrt(square_d);
-    VFI_LOG_DATA data;
-    data.vfi_class = VFI_CLASS::RPOINT_TO_POINT;
-    data.distance = d;
-    data.square_distance = square_d;
-    data.distance_error = d-safe_distance;
-    data.square_distance_error = square_error;
-    data.line_to_line_angle_rad = -1;
-    _update_vfi_parameters_map(tag, stack_position, data);
-    //######################################
+    const VFI_DISTANCE_DATA data = _compute_rpoint_to_rpoint(std::get<1>(robot_pose_jacobian_and_pose_one),
+                                                             std::get<0>(robot_pose_jacobian_and_pose_one),
+                                                             std::get<1>(robot_pose_jacobian_and_pose_two),
+                                                             std::get<0>(robot_pose_jacobian_and_pose_two),
+                                                             safe_distance);
+    _add_vfi_constraint(data, vfi_gain, VFI_Framework::DIRECTION::RESTRICTED_ZONE);
+    _update_vfi_parameters_map(tag, stack_position, data.log);
 }
 
 /**
@@ -299,134 +571,16 @@ void VFI_manager::add_vfi_constraint(const std::string &tag,
                                        const DQ &workspace_attached_direction,
                                        const DQ &workspace_derivative)
 {
-    switch(vfi_class)
-    {
-
-    case VFI_CLASS::RPOINT_TO_POINT:
-    {
-        const double square_safe_distance = pow(safe_distance, 2);
-        const DQ& x = robot_pose;
-        const DQ& x_ = workspace_pose;
-        const DQ p = x.translation();
-        const DQ p_ = x_.translation();
-        const MatrixXd Jt     = DQ_Kinematics::translation_jacobian(robot_pose_jacobian, robot_pose);
-        const MatrixXd Jd     = DQ_Kinematics::point_to_point_distance_jacobian(Jt, p, p_);
-        const double square_d = DQ_Geometry::point_to_point_squared_distance(p, p_);
-        const double residual = DQ_Kinematics::point_to_point_residual(p, p_, workspace_derivative);
-        const double square_error = square_d- square_safe_distance;
-        VectorXd b = DQ_robotics_extensions::CVectorXd({vfi_gain*(square_error) + residual});
-        _add_vfi_constraint(Jd, b, direction);
-        //#############-log data-###############
-        const double d = std::sqrt(square_d);
-        VFI_LOG_DATA data;
-        data.vfi_class = VFI_CLASS::RPOINT_TO_POINT;
-        data.distance = d;
-        data.square_distance = square_d;
-        data.distance_error = d-safe_distance;
-        data.square_distance_error = square_error;
-        data.line_to_line_angle_rad = -1;
-        _update_vfi_parameters_map(tag, stack_position, data);
-        //######################################
-        break;
-    }
-    case VFI_CLASS::RPOINT_TO_PLANE:
-    {
-        const DQ p = robot_pose.translation();
-        const DQ& x_ = workspace_pose;
-        const DQ plane_normal = x_.P()*workspace_attached_direction*x_.P().conj();
-        const DQ plane_point =  x_.translation();
-        const DQ workspace_plane  = plane_normal + E_*dot(plane_point, plane_normal);
-        const MatrixXd Jt     =  DQ_Kinematics::translation_jacobian(robot_pose_jacobian, robot_pose);
-        const MatrixXd Jd     =  DQ_Kinematics::point_to_plane_distance_jacobian(Jt, p, workspace_plane);
-        const double residual =  DQ_Kinematics::point_to_plane_residual(p, workspace_derivative);
-        const double d = DQ_Geometry::point_to_plane_distance(p, workspace_plane);
-        const double error = d - safe_distance;
-        VectorXd b = DQ_robotics_extensions::CVectorXd({vfi_gain*(error) + residual});
-        _add_vfi_constraint(Jd, b, direction);
-        //#############-log data-###############
-        VFI_LOG_DATA data;
-        data.vfi_class = VFI_CLASS::RPOINT_TO_PLANE;
-        data.distance = d;
-        data.square_distance = d*d;
-        data.distance_error = error;
-        data.square_distance_error = -1;
-        data.line_to_line_angle_rad = -1;
-        _update_vfi_parameters_map(tag, stack_position, data);
-        //######################################
-        break;
-    }
-
-    case VFI_CLASS::RPOINT_TO_LINE:
-    {
-        const DQ& x= workspace_pose;
-        const DQ l_= (x.P())*workspace_attached_direction*(x.P().conj());
-        const DQ p_= x.translation();
-        const DQ workspace_line = l_ + E_*cross(p_, l_);
-        const double square_safe_distance = pow(safe_distance, 2);
-        const DQ p = robot_pose.translation();
-        const MatrixXd Jt =  DQ_Kinematics::translation_jacobian(robot_pose_jacobian, robot_pose);
-        const MatrixXd Jd = DQ_Kinematics::point_to_line_distance_jacobian(Jt, p, workspace_line);
-        const double residual = DQ_Kinematics::point_to_line_residual(p, workspace_line, workspace_derivative);
-        const double square_d = DQ_Geometry::point_to_line_squared_distance(p, workspace_line);
-        const double square_error = square_d - square_safe_distance;
-        VectorXd b = DQ_robotics_extensions::CVectorXd({vfi_gain*(square_error) + residual});
-        _add_vfi_constraint(Jd, b, direction);
-        //#############-log data-###############
-        const double d = std::sqrt(square_d);
-        VFI_LOG_DATA data;
-        data.vfi_class = VFI_CLASS::RPOINT_TO_POINT;
-        data.distance = d;
-        data.square_distance = square_d;
-        data.distance_error = d-safe_distance;
-        data.square_distance_error = square_error;
-        data.line_to_line_angle_rad = -1;
-        _update_vfi_parameters_map(tag, stack_position, data);
-        //######################################
-        break;
-    }
-    case VFI_CLASS::RLINE_TO_LINE_ANGLE:
-    {
-        const DQ workspace_line = (workspace_pose.P())*workspace_attached_direction*(workspace_pose.P().conj());
-        const double safe_angle = safe_distance*(pi/180);  //Convert to radians
-        const DQ& robot_line_direction = robot_attached_direction;
-        const MatrixXd Jl = DQ_Kinematics::line_jacobian(robot_pose_jacobian, robot_pose,robot_line_direction);
-        const DQ r = robot_pose.P();
-        const DQ robot_line = r*(robot_line_direction)*r.conj();
-        const MatrixXd Jfphi = DQ_Kinematics::line_to_line_angle_jacobian(Jl,robot_line,workspace_line);
-        const double fsafe = 2-2*cos(safe_angle);
-        // Not DQ_Geometry::line_to_line_angle(): its acos has no clamp, so it gives NaN when the lines coincide.
-        const double phi = std::atan2(vec4(cross(robot_line, workspace_line)).norm(),
-                                      static_cast<double>(dot(robot_line, workspace_line)));
-        const double f = vec4(robot_line - workspace_line).squaredNorm();   // = 2 - 2 cos(phi), without acos
-        const double ferror = f-fsafe;
-        const double residual = DQ_Kinematics::line_to_line_angle_residual(robot_line,workspace_line,-workspace_derivative);
-        VectorXd b = DQ_robotics_extensions::CVectorXd({vfi_gain*(ferror) + residual});
-        _add_vfi_constraint(Jfphi, b, direction);
-        //#############-log data-###############
-        VFI_LOG_DATA data;
-        data.vfi_class = VFI_CLASS::RLINE_TO_LINE_ANGLE;
-        data.distance = f;
-        data.square_distance = -1;
-        data.distance_error = ferror;
-        data.square_distance_error = -1;
-        data.line_to_line_angle_rad = phi;
-        _update_vfi_parameters_map(tag, stack_position, data);
-        //######################################
-        break;
-    }
-    case VFI_CLASS::RLINE_TO_LINE:
-    {
-        throw std::runtime_error("VFI_CLASS::RLINE_TO_LINE is unsupported");
-        break;
-    }
-
-    case VFI_CLASS::RLINE_TO_POINT:
-    {
-        throw std::runtime_error("VFI_CLASS::RLINE_TO_POINT is unsupported");
-        break;
-    }
-    }
-
+    // This signature does not have a buffer.
+    const double buffer = 0;
+    const VFI_DISTANCE_DATA data = _compute_environment_to_robot_data(vfi_class,
+                                                                      robot_pose, robot_pose_jacobian,
+                                                                      robot_attached_direction,
+                                                                      workspace_pose, workspace_attached_direction,
+                                                                      workspace_derivative,
+                                                                      safe_distance, buffer);
+    _add_vfi_constraint(data, vfi_gain, direction);
+    _update_vfi_parameters_map(tag, stack_position, data.log);
 }
 
 /**
@@ -449,182 +603,20 @@ void VFI_manager::add_vfi_constraint(const VFI_BUILD_DATA& build_data,
         throw std::runtime_error("VFI_manager::add_vfi_constraint: Invalid robot_1 pointer!");
     if (build_data.vfi_type == VFI_manager::VFI_TYPE::ENVIRONMENT_TO_ROBOT)
     {
-        switch(build_data.vfi_class)
-        {
-            case VFI_CLASS::RPOINT_TO_POINT:
-            {
-                const auto [robot_pose, robot_pose_jacobian]  =
-                _get_robot_pose_and_pose_jacobian(robot_1, q1,
-                                                  build_data.joint_index_one,
-                                                  build_data.primitive_offsets_one.at(0));
-                const double& safe_distance = build_data.safe_distance;
-                const DQ& workspace_pose = build_data.environment_poses.at(0);
-                const DQ& workspace_derivative = build_data.workspace_derivative;
-                const VFI_Framework::DIRECTION& direction = build_data.direction;
-                const double& vfi_gain = build_data.vfi_gain;
-                const std::string& tag = build_data.tag;
-
-                const double square_safe_distance = pow(safe_distance, 2);
-                const double square_buffer = pow(build_data.buffer, 2);
-                const DQ p = robot_pose.translation();
-                const DQ p_ = workspace_pose.translation();
-                const MatrixXd Jt     = DQ_Kinematics::translation_jacobian(robot_pose_jacobian, robot_pose);
-                const MatrixXd Jd     = DQ_Kinematics::point_to_point_distance_jacobian(Jt, p, p_);
-                const double square_d = DQ_Geometry::point_to_point_squared_distance(p, p_);
-                const double residual = DQ_Kinematics::point_to_point_residual(p, p_, workspace_derivative);
-                const double square_error = square_d- square_safe_distance;
-                //VectorXd b = DQ_robotics_extensions::CVectorXd({vfi_gain*(square_error) + residual});
-                _add_vfi_constraint(Jd, vfi_gain, square_error,residual, direction, square_buffer);
-                //#############-log data-###############
-                const double d = std::sqrt(square_d);
-                VFI_LOG_DATA data;
-                data.vfi_class = VFI_CLASS::RPOINT_TO_POINT;
-                data.distance = d;
-                data.square_distance = square_d;
-                data.distance_error = d-safe_distance;
-                data.square_distance_error = square_error;
-                data.line_to_line_angle_rad = -1;
-                _update_vfi_parameters_map(tag, stack_position, data);
-                //######################################
-                break;
-            }
-            case VFI_CLASS::RPOINT_TO_PLANE:
-            {
-                const auto [robot_pose, robot_pose_jacobian]  =
-                    _get_robot_pose_and_pose_jacobian(robot_1, q1,
-                                                      build_data.joint_index_one,
-                                                      build_data.primitive_offsets_one.at(0));
-                const double& safe_distance = build_data.safe_distance;
-                const DQ& workspace_pose = build_data.environment_poses.at(0);
-                const DQ& workspace_derivative = build_data.workspace_derivative;
-                const VFI_Framework::DIRECTION& direction = build_data.direction;
-                const double& vfi_gain = build_data.vfi_gain;
-                const std::string& tag = build_data.tag;
-                const DQ workspace_attached_direction = build_data.environment_attached_direction;
-
-                const DQ p = robot_pose.translation();
-                const DQ& x_ = workspace_pose;
-                const DQ plane_normal = x_.P()*workspace_attached_direction*x_.P().conj();
-                const DQ plane_point =  x_.translation();
-                const DQ workspace_plane  = plane_normal + E_*dot(plane_point, plane_normal);
-                const MatrixXd Jt     =  DQ_Kinematics::translation_jacobian(robot_pose_jacobian, robot_pose);
-                const MatrixXd Jd     =  DQ_Kinematics::point_to_plane_distance_jacobian(Jt, p, workspace_plane);
-                const double residual =  DQ_Kinematics::point_to_plane_residual(p, workspace_derivative);
-                const double d = DQ_Geometry::point_to_plane_distance(p, workspace_plane);
-                const double error = d - safe_distance;
-                //VectorXd b = DQ_robotics_extensions::CVectorXd({vfi_gain*(error) + residual});
-                _add_vfi_constraint(Jd, vfi_gain, error,residual, direction, build_data.buffer);
-                //#############-log data-###############
-                VFI_LOG_DATA data;
-                data.vfi_class = VFI_CLASS::RPOINT_TO_PLANE;
-                data.distance = d;
-                data.square_distance = d*d;
-                data.distance_error = error;
-                data.square_distance_error = -1;
-                data.line_to_line_angle_rad = -1;
-                _update_vfi_parameters_map(tag, stack_position, data);
-                //######################################
-                break;
-            }
-
-            case VFI_CLASS::RPOINT_TO_LINE:
-            {
-                const auto [robot_pose, robot_pose_jacobian]  =
-                    _get_robot_pose_and_pose_jacobian(robot_1, q1,
-                                                      build_data.joint_index_one,
-                                                      build_data.primitive_offsets_one.at(0));
-                const double& safe_distance = build_data.safe_distance;
-                const DQ& workspace_pose = build_data.environment_poses.at(0);
-                const DQ& workspace_derivative = build_data.workspace_derivative;
-                const VFI_Framework::DIRECTION& direction = build_data.direction;
-                const double& vfi_gain = build_data.vfi_gain;
-                const std::string& tag = build_data.tag;
-                const DQ workspace_attached_direction = build_data.environment_attached_direction;
-
-                const DQ& x= workspace_pose;
-                const DQ l_= (x.P())*workspace_attached_direction*(x.P().conj());
-                const DQ p_= x.translation();
-                const DQ workspace_line = l_ + E_*cross(p_, l_);
-                const double square_safe_distance = pow(safe_distance, 2);
-                const double square_buffer = pow(build_data.buffer, 2);
-                const DQ p = robot_pose.translation();
-                const MatrixXd Jt =  DQ_Kinematics::translation_jacobian(robot_pose_jacobian, robot_pose);
-                const MatrixXd Jd = DQ_Kinematics::point_to_line_distance_jacobian(Jt, p, workspace_line);
-                const double residual = DQ_Kinematics::point_to_line_residual(p, workspace_line, workspace_derivative);
-                const double square_d = DQ_Geometry::point_to_line_squared_distance(p, workspace_line);
-                const double square_error = square_d - square_safe_distance;
-                //VectorXd b = DQ_robotics_extensions::CVectorXd({vfi_gain*(square_error) + residual});
-                _add_vfi_constraint(Jd, vfi_gain, square_error,residual, direction, square_buffer);
-                //#############-log data-###############
-                const double d = std::sqrt(square_d);
-                VFI_LOG_DATA data;
-                data.vfi_class = VFI_CLASS::RPOINT_TO_POINT;
-                data.distance = d;
-                data.square_distance = square_d;
-                data.distance_error = d-safe_distance;
-                data.square_distance_error = square_error;
-                data.line_to_line_angle_rad = -1;
-                _update_vfi_parameters_map(tag, stack_position, data);
-                //######################################
-                break;
-            }
-            case VFI_CLASS::RLINE_TO_LINE_ANGLE:
-            {
-                const auto [robot_pose, robot_pose_jacobian]  =
-                    _get_robot_pose_and_pose_jacobian(robot_1, q1,
-                                                      build_data.joint_index_one,
-                                                      build_data.primitive_offsets_one.at(0));
-                const double& safe_distance = build_data.safe_distance;
-                const DQ& workspace_pose = build_data.environment_poses.at(0);
-                const DQ& workspace_derivative = build_data.workspace_derivative;
-                const VFI_Framework::DIRECTION& direction = build_data.direction;
-                const double& vfi_gain = build_data.vfi_gain;
-                const std::string& tag = build_data.tag;
-                const DQ workspace_attached_direction = build_data.environment_attached_direction;
-                const DQ robot_attached_direction =  build_data.robot_attached_direction;
-
-                const DQ workspace_line = (workspace_pose.P())*workspace_attached_direction*(workspace_pose.P().conj());
-                const double safe_angle = safe_distance*(pi/180);  //Convert to radians
-                const double buffer_angle = build_data.buffer*(pi/180);  //Convert to radians
-                const DQ& robot_line_direction = robot_attached_direction;
-                const MatrixXd Jl = DQ_Kinematics::line_jacobian(robot_pose_jacobian, robot_pose,robot_line_direction);
-                const DQ r = robot_pose.P();
-                const DQ robot_line = r*(robot_line_direction)*r.conj();
-                const MatrixXd Jfphi = DQ_Kinematics::line_to_line_angle_jacobian(Jl,robot_line,workspace_line);
-                const double fsafe   = 2-2*cos(safe_angle);
-                const double fbuffer = 2-2*cos(buffer_angle);
-                // Not DQ_Geometry::line_to_line_angle(): its acos has no clamp, so it gives NaN when the lines coincide.
-                const double phi = std::atan2(vec4(cross(robot_line, workspace_line)).norm(),
-                                              static_cast<double>(dot(robot_line, workspace_line)));
-                const double f = vec4(robot_line - workspace_line).squaredNorm();   // = 2 - 2 cos(phi), without acos
-                const double ferror = f-fsafe;
-                const double residual = DQ_Kinematics::line_to_line_angle_residual(robot_line,workspace_line,-workspace_derivative);
-                //VectorXd b = DQ_robotics_extensions::CVectorXd({vfi_gain*(ferror) + residual});
-                _add_vfi_constraint(Jfphi, vfi_gain, ferror,residual, direction, fbuffer);
-                //#############-log data-###############
-                VFI_LOG_DATA data;
-                data.vfi_class = VFI_CLASS::RLINE_TO_LINE_ANGLE;
-                data.distance = f;
-                data.square_distance = -1;
-                data.distance_error = ferror;
-                data.square_distance_error = -1;
-                data.line_to_line_angle_rad = phi;
-                _update_vfi_parameters_map(tag, stack_position, data);
-                //######################################
-                break;
-            }
-            case VFI_CLASS::RLINE_TO_LINE:
-            {
-                throw std::runtime_error("VFI_CLASS::RLINE_TO_LINE is unsupported");
-                break;
-            }
-
-            case VFI_CLASS::RLINE_TO_POINT:
-            {
-                throw std::runtime_error("VFI_CLASS::RLINE_TO_POINT is unsupported");
-                break;
-            }
-            }
+        const auto [robot_pose, robot_pose_jacobian]  =
+            _get_robot_pose_and_pose_jacobian(robot_1, q1,
+                                              build_data.joint_index_one,
+                                              build_data.primitive_offsets_one.at(0));
+        const VFI_DISTANCE_DATA data = _compute_environment_to_robot_data(build_data.vfi_class,
+                                                                          robot_pose, robot_pose_jacobian,
+                                                                          build_data.robot_attached_direction,
+                                                                          build_data.environment_poses.at(0),
+                                                                          build_data.environment_attached_direction,
+                                                                          build_data.workspace_derivative,
+                                                                          build_data.safe_distance,
+                                                                          build_data.buffer);
+        _add_vfi_constraint(data, build_data.vfi_gain, build_data.direction);
+        _update_vfi_parameters_map(build_data.tag, stack_position, data.log);
     }else
     {
         if (!robot_2)

@@ -76,6 +76,15 @@ protected:
         VFI_Framework::VFI_CLASS vfi_class;
     };
 
+    // The geometry of a VFI, which is everything required to assemble its inequality constraint.
+    struct VFI_DISTANCE_DATA{
+        MatrixXd Jd;        // The distance Jacobian
+        double error;       // The distance error, in the units used by the VFI (e.g., square distance)
+        double buffer;      // The buffer, in the same units as the error
+        double residual;    // The residual
+        VFI_LOG_DATA log;
+    };
+
     std::unordered_map<std::string, int> tag_stack_position_list_;
     std::unordered_map<std::string, VFI_LOG_DATA> vfi_parameters_map_;
     void _update_vfi_parameters_map(const std::string& tag,
@@ -98,6 +107,58 @@ protected:
                              const DIRECTION& direction,
                              const double& buffer);
         //vfi_gain*(square_error) + residual
+
+    void _add_vfi_constraint(const VFI_DISTANCE_DATA& data,
+                             const double& vfi_gain,
+                             const DIRECTION& direction);
+
+    VFI_DISTANCE_DATA _compute_rpoint_to_point(const DQ& robot_pose,
+                                               const MatrixXd& robot_pose_jacobian,
+                                               const DQ& workspace_pose,
+                                               const DQ& workspace_derivative,
+                                               const double& safe_distance,
+                                               const double& buffer) const;
+
+    VFI_DISTANCE_DATA _compute_rpoint_to_plane(const DQ& robot_pose,
+                                               const MatrixXd& robot_pose_jacobian,
+                                               const DQ& workspace_pose,
+                                               const DQ& workspace_attached_direction,
+                                               const DQ& workspace_derivative,
+                                               const double& safe_distance,
+                                               const double& buffer) const;
+
+    VFI_DISTANCE_DATA _compute_rpoint_to_line(const DQ& robot_pose,
+                                              const MatrixXd& robot_pose_jacobian,
+                                              const DQ& workspace_pose,
+                                              const DQ& workspace_attached_direction,
+                                              const DQ& workspace_derivative,
+                                              const double& safe_distance,
+                                              const double& buffer) const;
+
+    VFI_DISTANCE_DATA _compute_rline_to_line_angle(const DQ& robot_pose,
+                                                   const MatrixXd& robot_pose_jacobian,
+                                                   const DQ& robot_attached_direction,
+                                                   const DQ& workspace_pose,
+                                                   const DQ& workspace_attached_direction,
+                                                   const DQ& workspace_derivative,
+                                                   const double& safe_distance,
+                                                   const double& buffer) const;
+
+    VFI_DISTANCE_DATA _compute_rpoint_to_rpoint(const DQ& robot_pose_one,
+                                                const MatrixXd& robot_pose_jacobian_one,
+                                                const DQ& robot_pose_two,
+                                                const MatrixXd& robot_pose_jacobian_two,
+                                                const double& safe_distance) const;
+
+    VFI_DISTANCE_DATA _compute_environment_to_robot_data(const VFI_CLASS& vfi_class,
+                                                         const DQ& robot_pose,
+                                                         const MatrixXd& robot_pose_jacobian,
+                                                         const DQ& robot_attached_direction,
+                                                         const DQ& workspace_pose,
+                                                         const DQ& workspace_attached_direction,
+                                                         const DQ& workspace_derivative,
+                                                         const double& safe_distance,
+                                                         const double& buffer) const;
 
     VectorXd q_dot_min_ = VectorXd::Zero(0);
     VectorXd q_dot_max_ = VectorXd::Zero(0);
