@@ -68,11 +68,14 @@ private:
     class Impl;
     std::shared_ptr<Impl> impl_;
 
+    //----Used only by the deprecated constructors. Remove them together with those constructors.----
     std::vector<DQ> _get_coppeliasim_offsets(const std::vector<std::string>& primitives,
                                              const int& robot_index,
                                              const int& joint_index);
     std::vector<DQ> _get_workspace_poses(const std::vector<std::string>& entity_environment_primitives);
+    //-----------------------------------------------------------------------------------------------
 
+    VFIConfigurationFile::Data _get_data_v2(const std::string& tag) const;
 
     std::vector<VFIConfigurationFile::Data> data_list_;
     std::unordered_map<std::string, VFIConfigurationFile::Data> data_map_;
@@ -89,14 +92,14 @@ private:
 protected:
 
     //std::vector<VFI_BUILD_DATA> vfi_build_data_list_;
-    //----Deprecated--------------------------------------------------
     std::unordered_map<std::string, VFI_manager::VFI_BUILD_DATA> vfi_build_data_map_;
     std::unordered_map<std::string, bool> vfi_enable_status_map_;
     std::unordered_set<std::string> computed_vfi_tags_;
     bool _is_known_and_not_computed(const std::string& tag) const;
+    //----Used only by the deprecated constructors. Remove them together with those constructors.----
     std::vector<YAML_RAW_DATA> yaml_raw_data_list_;
     std::unordered_map<std::string, YAML_RAW_DATA> yaml_raw_data_map_;
-    //-----------------------------------------------------------------
+    //-----------------------------------------------------------------------------------------------
 
 protected:
     std::shared_ptr<DQ_CoppeliaSimInterface> cs_;
@@ -113,18 +116,18 @@ protected:
 
     double configuration_limit_constraint_gain_;
 
-    VectorXd initial_robot_configuration_;
     int number_of_constraints_;
 
     bool verbosity_{true};
-    DQ   _get_robot_primitive_offset_from_coppeliasim(const std::string& object_name, const int& joint_index);
 
+    //----Used only by the deprecated constructors. Remove them together with those constructors.----
+    DQ   _get_robot_primitive_offset_from_coppeliasim(const std::string& object_name, const int& joint_index);
     void _initial_settings();
-    //void _set_vfi_configuration_constraints_gain(const double& vfi_position_constraints_gain);
     void _check_unit(const std::string& unit);
-    [[deprecated("This method is deprecated. Use _create_build_data_v2() instead.")]]
-    void _create_build_data();
     void _create_build_data_v2();
+    //-----------------------------------------------------------------------------------------------
+
+    //void _set_vfi_configuration_constraints_gain(const double& vfi_position_constraints_gain);
     void _create_build_data_v3();
     void _add_build_data(const VFI_manager::VFI_BUILD_DATA& vfi_data);
 public:
@@ -170,6 +173,7 @@ public:
 
     VFI_manager::VFI_BUILD_DATA get_vfi_build_data(const std::string& tag) const;
 
+    [[deprecated("This method is deprecated. Version 2 files require the deprecated constructors. Use get_data_v3() instead.")]]
     VFIConfigurationFile::Data get_data(const std::string& tag) const;
     VFIConfigurationFile::DataV3 get_data_v3(const std::string& tag) const;
     VFIConfigurationFile::Document get_document() const;

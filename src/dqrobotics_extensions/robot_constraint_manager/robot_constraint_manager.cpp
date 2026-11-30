@@ -209,18 +209,9 @@ void RobotConstraintManager::_add_build_data(const VFI_manager::VFI_BUILD_DATA &
 }
 
 /**
- * @brief RobotConstraintManager::_create_build_data creates the build data of the VFIs defined in a
- *        version 2 configuration file. This method is deprecated and kept for backward compatibility.
- *        Use _create_build_data_v2() instead.
- */
-void RobotConstraintManager::_create_build_data()
-{
-    _create_build_data_v2();
-}
-
-/**
  * @brief RobotConstraintManager::_create_build_data_v2 creates the build data of the VFIs defined in a
  *        version 2 configuration file. The primitive offsets and the workspace poses are obtained from CoppeliaSim.
+ * @deprecated Used only by the deprecated constructors. Remove it together with them.
  */
 void RobotConstraintManager::_create_build_data_v2()
 {
@@ -424,7 +415,8 @@ void RobotConstraintManager::add_inequality_constraint(const MatrixXd &A, const 
 
 
 /**
- * @brief RobotConstraintManager::_check_unit throws an exception if the input string is not
+ * @brief RobotConstraintManager::_check_unit throws an exception if the input string is not DEG or RAD.
+ * @deprecated Used only by the deprecated constructors. Remove it together with them.
  */
 void RobotConstraintManager::_check_unit(const std::string &unit)
 {
@@ -587,10 +579,22 @@ RobotConstraintManager::YAML_RAW_DATA RobotConstraintManager::get_raw_yaml_data(
 /**
  * @brief RobotConstraintManager::get_data returns the data from a version 2 configuration file.
  *        For version 3 files, use get_data_v3().
+ * @deprecated Version 2 files require the deprecated constructors. Use get_data_v3() instead.
  * @param tag The tag of the constraint.
  * @return the data of the constraint.
  */
 VFIConfigurationFile::Data RobotConstraintManager::get_data(const std::string& tag) const
+{
+    return _get_data_v2(tag);
+}
+
+/**
+ * @brief RobotConstraintManager::_get_data_v2 returns the data from a version 2 configuration file. It is used
+ *        internally instead of the deprecated get_data().
+ * @param tag The tag of the constraint.
+ * @return the data of the constraint.
+ */
+VFIConfigurationFile::Data RobotConstraintManager::_get_data_v2(const std::string& tag) const
 {
     if (vfi_file_version_ == 3)
         throw std::runtime_error("Invalid call. get_data() supports only version 2 files. Use get_data_v3() instead.");
@@ -646,7 +650,7 @@ VFIConfigurationFile::BASE_DATA RobotConstraintManager::_get_base_data(const std
     auto to_base_data = [](const auto& d) -> VFIConfigurationFile::BASE_DATA { return d; };
     if (vfi_file_version_ == 3)
         return std::visit(to_base_data, get_data_v3(tag));
-    return std::visit(to_base_data, get_data(tag));
+    return std::visit(to_base_data, _get_data_v2(tag));
 }
 
 /**
@@ -770,7 +774,7 @@ std::vector<std::string> RobotConstraintManager::get_entity_one_or_entity_enviro
     try {
         if (vfi_file_version_ == 3)
             return std::visit(get_names, get_data_v3(tag));
-        return std::visit(get_names, get_data(tag));
+        return std::visit(get_names, _get_data_v2(tag));
     } catch (const std::exception& e) {
         throw std::runtime_error(std::string("Failed to get entities for tag '") + tag + "': " + e.what());
     }
@@ -799,7 +803,7 @@ std::vector<std::string> RobotConstraintManager::get_entity_two_or_entity_robot_
     try {
         if (vfi_file_version_ == 3)
             return std::visit(get_names, get_data_v3(tag));
-        return std::visit(get_names, get_data(tag));
+        return std::visit(get_names, _get_data_v2(tag));
     } catch (const std::exception& e) {
         throw std::runtime_error(std::string("Failed to get entities for tag '") + tag + "': " + e.what());
     }
@@ -1153,6 +1157,7 @@ void RobotConstraintManager::set_configuration_limits_gain(const double& configu
  * @param object_name The object name on CoppeliaSim
  * @param joint_index The joint index in which the primitive is kinematically attached.
  * @return The desired offset.
+ * @deprecated Used only by the deprecated constructors. Remove it together with them.
  */
 DQ RobotConstraintManager::_get_robot_primitive_offset_from_coppeliasim(const std::string &object_name, const int &joint_index)
 {
@@ -1173,6 +1178,14 @@ DQ RobotConstraintManager::_get_robot_primitive_offset_from_coppeliasim(const st
     return x_offset;
 }
 
+/**
+ * @brief RobotConstraintManager::_get_coppeliasim_offsets computes the offsets of the robot primitives from CoppeliaSim.
+ * @param primitives The object names on CoppeliaSim.
+ * @param robot_index The robot index. It is not used.
+ * @param joint_index The joint index in which the primitives are kinematically attached.
+ * @return The offsets of the primitives.
+ * @deprecated Used only by the deprecated constructors. Remove it together with them.
+ */
 std::vector<DQ> RobotConstraintManager::_get_coppeliasim_offsets(const std::vector<std::string>& primitives,
                                                                  [[maybe_unused]] const int& robot_index,
                                                                  const int& joint_index)
@@ -1187,6 +1200,12 @@ std::vector<DQ> RobotConstraintManager::_get_coppeliasim_offsets(const std::vect
     return offsets;
 }
 
+/**
+ * @brief RobotConstraintManager::_get_workspace_poses reads the poses of the environment primitives from CoppeliaSim.
+ * @param entity_environment_primitives The object names on CoppeliaSim.
+ * @return The poses of the primitives.
+ * @deprecated Used only by the deprecated constructors. Remove it together with them.
+ */
 std::vector<DQ> RobotConstraintManager::_get_workspace_poses(const std::vector<std::string>& entity_environment_primitives)
 {
     const int n = entity_environment_primitives.size();
@@ -1197,9 +1216,9 @@ std::vector<DQ> RobotConstraintManager::_get_workspace_poses(const std::vector<s
     return poses;
 }
 
-//This is used by an old constructor of the class. It will be deprecated
 /**
- * @brief RobotConstraintManager::_initial_settings reads the yaml file used to build the VFIs.
+ * @brief RobotConstraintManager::_initial_settings reads the legacy yaml file used to build the VFIs.
+ * @deprecated Used only by the deprecated constructors. Remove it together with them.
  */
 void RobotConstraintManager::_initial_settings()
 {

@@ -258,7 +258,10 @@ TEST_F(RobotConstraintManagerV3Test, DataAndDocumentGetters)
     const auto rcm = make_rcm();
     EXPECT_TRUE(std::holds_alternative<VCF::ENVIRONMENT_TO_ROBOT_DATA_V3>(rcm->get_data_v3("C3")));
     EXPECT_TRUE(std::holds_alternative<VCF::ROBOT_TO_ROBOT_DATA_V3>(rcm->get_data_v3("C2")));
+#pragma GCC diagnostic push
+#pragma GCC diagnostic ignored "-Wdeprecated-declarations"
     EXPECT_THROW(rcm->get_data("C3"), std::runtime_error);
+#pragma GCC diagnostic pop
 
     const auto document = rcm->get_document();
     ASSERT_TRUE(std::holds_alternative<VCF::DOCUMENT_V3>(document));
