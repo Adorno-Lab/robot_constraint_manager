@@ -387,7 +387,7 @@ VFI_manager::VFI_DISTANCE_DATA VFI_manager::_compute_rline_to_line_angle(const D
     data.Jd       = DQ_Kinematics::line_to_line_angle_jacobian(Jl,robot_line,workspace_line);
     data.error    = ferror;
     data.buffer   = 2-2*cos(buffer_angle);
-    data.residual = DQ_Kinematics::line_to_line_angle_residual(robot_line,workspace_line,-workspace_derivative);
+    data.residual = DQ_Kinematics::line_to_line_angle_residual(robot_line,workspace_line,workspace_derivative);
     //#############-log data-###############
     data.log.vfi_class = VFI_CLASS::RLINE_TO_LINE_ANGLE;
     data.log.distance = f;

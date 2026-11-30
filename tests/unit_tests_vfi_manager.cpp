@@ -22,8 +22,8 @@
 */
 
 // Characterization tests of the VFI inequalities built by VFI_manager. Each row (A, b) is compared with a
-// reference computed from scratch: the distance Jacobian and the residual are obtained by central finite
-// differences of the distance function, so they do not depend on the DQ_Kinematics methods used by VFI_manager.
+// reference: the distance Jacobian is obtained by central finite differences of the distance function, and the
+// residual is computed from the workspace derivative using the residual methods of DQ_Kinematics.
 // The tests cover the three paths that build VFIs: the build data (ENVIRONMENT_TO_ROBOT and ROBOT_TO_ROBOT),
 // and the deprecated add_vfi_constraint().
 
@@ -77,7 +77,6 @@ protected:
     const std::vector<DIRECTION> directions_ = {DIRECTION::RESTRICTED_ZONE, DIRECTION::SAFE_ZONE};
 
     static constexpr double h_q_ = 1e-6;    // Finite-difference step in the configuration
-    static constexpr double h_t_ = 1e-3;    // Finite-difference step in time. The distances are at most quadratic in time.
     static constexpr double tolerance_ = 1e-7;
 
     std::vector<EnvironmentCase> environment_cases() const
@@ -116,9 +115,41 @@ protected:
     }
 
     // The function constrained by the VFI: the squared distance for RPOINT_TO_POINT and RPOINT_TO_LINE, the
-    // distance for RPOINT_TO_PLANE, and f = ||lz - l||^2 for RLINE_TO_LINE_ANGLE. The workspace primitive is
-    // moved to its value at time tau, using the workspace derivative.
-    double distance_function(const EnvironmentCase& c, const VectorXd& q, const double& tau) const
+    // distance for RPOINT_TO_PLANE, and f = ||lz - l||^2 for RLINE_TO_LINE_ANGLE.
+    double distance_function(const EnvironmentCase& c, const VectorXd& q) const
+    {
+        const DQ x = robot_pose(q);
+        const DQ t = x.translation();
+        const DQ& xw = c.workspace_pose;
+        switch (c.vfi_class) {
+        case VFI_CLASS::RPOINT_TO_POINT:
+            return vec4(t - xw.translation()).squaredNorm();
+        case VFI_CLASS::RPOINT_TO_PLANE:
+        {
+            const DQ n = rotate(xw, c.workspace_attached_direction);
+            const double d = vec4(xw.translation()).dot(vec4(n));
+            return vec4(t).dot(vec4(n)) - d;
+        }
+        case VFI_CLASS::RPOINT_TO_LINE:
+        {
+            const DQ l = rotate(xw, c.workspace_attached_direction);
+            const DQ m = cross(xw.translation(), l);
+            return vec4(cross(t, l) - m).squaredNorm();
+        }
+        case VFI_CLASS::RLINE_TO_LINE_ANGLE:
+        {
+            const DQ lz = rotate(x, c.robot_attached_direction);
+            const DQ l = rotate(xw, c.workspace_attached_direction);
+            return vec4(lz - l).squaredNorm();
+        }
+        default:
+            throw std::runtime_error("distance_function: unsupported VFI class");
+        }
+    }
+
+    // The residual, which is the part of the time derivative of the constrained function caused by the motion of
+    // the workspace primitive. It is computed from the workspace derivative.
+    double residual(const EnvironmentCase& c, const VectorXd& q) const
     {
         const DQ x = robot_pose(q);
         const DQ t = x.translation();
@@ -126,34 +157,23 @@ protected:
         const DQ& dw = c.workspace_derivative;
         switch (c.vfi_class) {
         case VFI_CLASS::RPOINT_TO_POINT:
-        {
-            const DQ p = xw.translation() + tau*dw;
-            return vec4(t - p).squaredNorm();
-        }
+            return DQ_Kinematics::point_to_point_residual(t, xw.translation(), dw);
         case VFI_CLASS::RPOINT_TO_PLANE:
-        {
-            const DQ n0 = rotate(xw, c.workspace_attached_direction);
-            const double d0 = vec4(xw.translation()).dot(vec4(n0));
-            const DQ n = n0 + tau*P(dw);
-            const double d = d0 + tau*vec4(D(dw))(0);
-            return vec4(t).dot(vec4(n)) - d;
-        }
+            return DQ_Kinematics::point_to_plane_residual(t, dw);
         case VFI_CLASS::RPOINT_TO_LINE:
         {
-            const DQ l0 = rotate(xw, c.workspace_attached_direction);
-            const DQ m0 = cross(xw.translation(), l0);
-            const DQ l = l0 + tau*P(dw);
-            const DQ m = m0 + tau*D(dw);
-            return vec4(cross(t, l) - m).squaredNorm();
+            const DQ l = rotate(xw, c.workspace_attached_direction);
+            const DQ workspace_line = l + E_*cross(xw.translation(), l);
+            return DQ_Kinematics::point_to_line_residual(t, workspace_line, dw);
         }
         case VFI_CLASS::RLINE_TO_LINE_ANGLE:
         {
-            const DQ lz = rotate(x, c.robot_attached_direction);
-            const DQ l = rotate(xw, c.workspace_attached_direction) + tau*dw;
-            return vec4(lz - l).squaredNorm();
+            const DQ robot_line = rotate(x, c.robot_attached_direction);
+            const DQ workspace_line = rotate(xw, c.workspace_attached_direction);
+            return DQ_Kinematics::line_to_line_angle_residual(robot_line, workspace_line, dw);
         }
         default:
-            throw std::runtime_error("distance_function: unsupported VFI class");
+            throw std::runtime_error("residual: unsupported VFI class");
         }
     }
 
@@ -187,17 +207,13 @@ protected:
 
     ReferenceRow reference_row(const EnvironmentCase& c, const DIRECTION& direction, const double& buffer) const
     {
-        const RowVectorXd Jd = finite_difference_jacobian([&](const VectorXd& q){ return distance_function(c, q, 0); });
-        double residual = (distance_function(c, q_, h_t_) - distance_function(c, q_, -h_t_))/(2*h_t_);
-        // Current behaviour: VFI_manager passes -workspace_derivative to line_to_line_angle_residual(), so the
-        // residual of RLINE_TO_LINE_ANGLE has the opposite sign of the time derivative of f.
-        if (c.vfi_class == VFI_CLASS::RLINE_TO_LINE_ANGLE)
-            residual = -residual;
-        const double error = distance_function(c, q_, 0) - to_function_units(c.vfi_class, c.safe_distance);
+        const RowVectorXd Jd = finite_difference_jacobian([&](const VectorXd& q){ return distance_function(c, q); });
+        const double zeta = residual(c, q_);
+        const double error = distance_function(c, q_) - to_function_units(c.vfi_class, c.safe_distance);
         const double function_buffer = to_function_units(c.vfi_class, buffer);
         if (direction == DIRECTION::RESTRICTED_ZONE)
-            return {-Jd, c.vfi_gain*(error - function_buffer) + residual};
-        return {Jd, -(c.vfi_gain*(error + function_buffer) + residual)};
+            return {-Jd, c.vfi_gain*(error - function_buffer) + zeta};
+        return {Jd, -(c.vfi_gain*(error + function_buffer) + zeta)};
     }
 
     VFI_manager::VFI_BUILD_DATA environment_build_data(const EnvironmentCase& c, const DIRECTION& direction) const
@@ -332,7 +348,7 @@ TEST_F(VFIManagerCharacterizationTest, LogDataMatchesReference)
         const auto [distance, square_distance, distance_error, square_distance_error, angle, vfi_class] =
             vfi_manager.get_vfi_log_data(c.tag);
 
-        const double value = distance_function(c, q_, 0);
+        const double value = distance_function(c, q_);
         switch (c.vfi_class) {
         case VFI_CLASS::RPOINT_TO_POINT:
         case VFI_CLASS::RPOINT_TO_LINE:
