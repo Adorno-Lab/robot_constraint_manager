@@ -439,6 +439,9 @@ void RobotConstraintManager::_check_unit(const std::string &unit)
  * @param include_configuration_constraints
  * @param include_configuration_velocity_constraints
  * @return A tuple containing the  desired VFIs constraints. For instance, given the constraints A*x <= b, this method returns {A,b}.
+ * @note The configuration limits and the configuration velocity limits are kept for backward compatibility with
+ *       LEVEL::VELOCITIES. The joint limits are expected to be handled by the controller. For LEVEL::ACCELERATIONS,
+ *       use get_inequality_constraints(q, q_dot).
  */
 std::tuple<MatrixXd, VectorXd> RobotConstraintManager::get_inequality_constraints(const VectorXd &q,
                                                                                   const bool &include_configuration_constraints,
@@ -451,30 +454,26 @@ std::tuple<MatrixXd, VectorXd> RobotConstraintManager::get_inequality_constraint
 /**
  * @brief RobotConstraintManager::get_inequality_constraints creates and returns the VFIs inequalities using the
  *                     configuration velocities, which are required by second-order VFIs (LEVEL::ACCELERATIONS).
+ *                     Unlike the overload without the configuration velocities, it does not include the configuration
+ *                     limits and the configuration velocity limits, which are expected to be handled by the controller.
+ *
  *                     For LEVEL::VELOCITIES, the configuration velocities are not used, and the constraints are the
- *                     same as the ones of the overload without them.
+ *                     same as the ones of get_inequality_constraints(q, false, false).
  *
  *                     For LEVEL::ACCELERATIONS, the constraints are given in terms of the configuration accelerations,
  *                     and the gains of each VFI are set with set_vfi_gains(). The VFI classes that do not support
- *                     second-order VFIs yet must be disabled with disable_vfi(). The configuration limits and the
- *                     configuration velocity limits are not supported yet. Therefore, use
- *                     include_configuration_constraints = false and include_configuration_velocity_constraints = false.
+ *                     second-order VFIs yet must be disabled with disable_vfi().
  *
  * @param q The robot configuration.
  * @param q_dot The robot configuration velocities.
- * @param include_configuration_constraints
- * @param include_configuration_velocity_constraints
  * @return A tuple containing the  desired VFIs constraints. For instance, given the constraints A*x <= b, this method returns {A,b}.
  */
 std::tuple<MatrixXd, VectorXd> RobotConstraintManager::get_inequality_constraints(const VectorXd &q,
-                                                                                  const VectorXd &q_dot,
-                                                                                  const bool &include_configuration_constraints,
-                                                                                  const bool &include_configuration_velocity_constraints)
+                                                                                  const VectorXd &q_dot)
 {
     if (q_dot.size() == 0)
         throw std::runtime_error("RobotConstraintManager::get_inequality_constraints: q_dot is empty.");
-    return _get_inequality_constraints(q, q_dot, include_configuration_constraints,
-                                       include_configuration_velocity_constraints);
+    return _get_inequality_constraints(q, q_dot, false, false);
 }
 
 /**
@@ -1176,6 +1175,8 @@ void RobotConstraintManager::disable_vfi(const std::string &tag)
 /**
  * @brief RobotConstraintManager::get_configuration_limits returns the configuration limits.
  * @return The configuration limits: limits {q_lower_bound, q_upper_bound}
+ * @note Kept for backward compatibility with LEVEL::VELOCITIES. The joint limits are expected to be handled by
+ *       the controller. They are not supported for LEVEL::ACCELERATIONS.
  */
 std::tuple<VectorXd, VectorXd> RobotConstraintManager::get_configuration_limits() const
 {
@@ -1186,6 +1187,8 @@ std::tuple<VectorXd, VectorXd> RobotConstraintManager::get_configuration_limits(
 /**
  * @brief RobotConstraintManager::get_configuration_velocity_limits returns the configuration velocity limits.
  * @return The configuration velocity limits: {q_dot_lower_bound, q_dot_upper_bound}
+ * @note Kept for backward compatibility with LEVEL::VELOCITIES. The joint limits are expected to be handled by
+ *       the controller. They are not supported for LEVEL::ACCELERATIONS.
  */
 std::tuple<VectorXd, VectorXd> RobotConstraintManager::get_configuration_velocity_limits() const
 {
@@ -1196,6 +1199,8 @@ std::tuple<VectorXd, VectorXd> RobotConstraintManager::get_configuration_velocit
 /**
  * @brief RobotConstraintManager::set_configuration_limits sets the configuration limits
  * @param configuration_limits A tuple containing the configuration limits. Example: {q_lower_bound, q_upper_bound}
+ * @note Kept for backward compatibility with LEVEL::VELOCITIES. The joint limits are expected to be handled by
+ *       the controller. They are not supported for LEVEL::ACCELERATIONS.
  */
 void RobotConstraintManager::set_configuration_limits(const std::tuple<VectorXd, VectorXd> &configuration_limits)
 {
@@ -1206,6 +1211,8 @@ void RobotConstraintManager::set_configuration_limits(const std::tuple<VectorXd,
 * @brief RobotConstraintManager::set_configuration_velocity_limits sets the configuration velocity limits
 * @param configuration_velocity_limits A tuple containing the configuration velocity limits.
 *                      Example: {q_dot_lower_bound, q_dot_upper_bound}
+ * @note Kept for backward compatibility with LEVEL::VELOCITIES. The joint limits are expected to be handled by
+ *       the controller. They are not supported for LEVEL::ACCELERATIONS.
 */
 void RobotConstraintManager::set_configuration_velocity_limits(const std::tuple<VectorXd, VectorXd> &configuration_velocity_limits)
 {
@@ -1216,6 +1223,8 @@ void RobotConstraintManager::set_configuration_velocity_limits(const std::tuple<
 /**
  * @brief RobotConstraintManager::set_configuration_limits_gain sets the gain for the configuration constraints.
  * @param configuration_limits_gain
+ * @note Kept for backward compatibility with LEVEL::VELOCITIES. The joint limits are expected to be handled by
+ *       the controller. They are not supported for LEVEL::ACCELERATIONS.
  */
 void RobotConstraintManager::set_configuration_limits_gain(const double& configuration_limits_gain)
 {

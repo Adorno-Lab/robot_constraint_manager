@@ -227,11 +227,13 @@ void VFI_manager::_check_vector_initialization(const VectorXd &q, const std::str
  *
  * @param gain
  * @param configuration
+ * @note Kept for backward compatibility with LEVEL::VELOCITIES. The joint limits are expected to be handled by
+ *       the controller. They are not supported for LEVEL::ACCELERATIONS.
  */
 void VFI_manager::add_configuration_limits(const double &gain, const VectorXd &configuration)
 {
-    _throw_if_second_order("VFI_manager::add_configuration_limits: The configuration limits are not supported yet "
-                           "for LEVEL::ACCELERATIONS.");
+    _throw_if_second_order("VFI_manager::add_configuration_limits: The configuration limits are not supported for "
+                           "LEVEL::ACCELERATIONS. They are kept only for backward compatibility with LEVEL::VELOCITIES.");
     _check_vector_initialization(q_min_, std::string("The configuration limits were not defined."));
     _check_vector_initialization(q_max_, std::string("The configuration limits were not defined."));
     constraint_manager_->add_inequality_constraint(-I_,   gain*(configuration - q_min_));
@@ -246,11 +248,13 @@ void VFI_manager::add_configuration_limits(const double &gain, const VectorXd &c
  *                     Marinho, M. M. & Adorno, B. V.
  *                     IEEE Transactions on Robotics (T-RO),
  *                     38(6):3498–3513, December, 2022. Presented at ICRA'23.
+ * @note Kept for backward compatibility with LEVEL::VELOCITIES. The joint limits are expected to be handled by
+ *       the controller. They are not supported for LEVEL::ACCELERATIONS.
  */
 void VFI_manager::add_configuration_velocity_limits()
 {
     _throw_if_second_order("VFI_manager::add_configuration_velocity_limits: The configuration velocity limits are not "
-                           "supported yet for LEVEL::ACCELERATIONS.");
+                           "supported for LEVEL::ACCELERATIONS. They are kept only for backward compatibility with LEVEL::VELOCITIES.");
     _check_vector_initialization(q_dot_min_, std::string("The joint velocity limits were not defined."));
     constraint_manager_->add_inequality_constraint(-I_, -q_dot_min_);
     constraint_manager_->add_inequality_constraint( I_,  q_dot_max_);
@@ -868,6 +872,8 @@ void VFI_manager::_add_vfi_constraint_from_build_data(const VFI_BUILD_DATA& buil
 /**
  * @brief VFI_manager::set_configuration_limits sets the configuration limits
  * @param configuration_limits A tuple containing the configuration limits. Example: {q_lower_bound, q_upper_bound}
+ * @note Kept for backward compatibility with LEVEL::VELOCITIES. The joint limits are expected to be handled by
+ *       the controller. They are not supported for LEVEL::ACCELERATIONS.
  */
 void VFI_manager::set_configuration_limits(const std::tuple<VectorXd, VectorXd>& configuration_limits)
 {
@@ -888,6 +894,8 @@ void VFI_manager::set_configuration_limits(const std::tuple<VectorXd, VectorXd>&
  * @brief VFI_manager::set_configuration_velocity_limits sets the configuration velocity limits
  * @param configuration_velocity_limits A tuple containing the configuration velocity limits.
  *                      Example: {q_dot_lower_bound, q_dot_upper_bound}
+ * @note Kept for backward compatibility with LEVEL::VELOCITIES. The joint limits are expected to be handled by
+ *       the controller. They are not supported for LEVEL::ACCELERATIONS.
  */
 void VFI_manager::set_configuration_velocity_limits(const std::tuple<VectorXd, VectorXd> &configuration_velocity_limits)
 {
@@ -908,6 +916,8 @@ void VFI_manager::set_configuration_velocity_limits(const std::tuple<VectorXd, V
 /**
  * @brief VFI_manager::get_configuration_limits returns the configuration limits.
  * @return The configuration limits: limits {q_lower_bound, q_upper_bound}
+ * @note Kept for backward compatibility with LEVEL::VELOCITIES. The joint limits are expected to be handled by
+ *       the controller. They are not supported for LEVEL::ACCELERATIONS.
  */
 std::tuple<VectorXd, VectorXd> VFI_manager::get_configuration_limits() const
 {
@@ -918,6 +928,8 @@ std::tuple<VectorXd, VectorXd> VFI_manager::get_configuration_limits() const
 /**
  * @brief VFI_manager::get_configuration_velocity_limits returns the configuration velocity limits.
  * @return The configuration velocity limits: {q_dot_lower_bound, q_dot_upper_bound}
+ * @note Kept for backward compatibility with LEVEL::VELOCITIES. The joint limits are expected to be handled by
+ *       the controller. They are not supported for LEVEL::ACCELERATIONS.
  */
 std::tuple<VectorXd, VectorXd> VFI_manager::get_configuration_velocity_limits() const
 {
