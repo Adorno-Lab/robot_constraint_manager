@@ -219,6 +219,8 @@ void VFI_manager::add_inequality_constraint(const MatrixXd &A, const VectorXd &b
  * @param workspace_derivative The time derivative of the workspace point.
  * @param safe_distance The safe distance.
  * @param buffer The buffer distance.
+ * @param robot_pose_jacobian_derivative The time derivative of robot_pose_jacobian. Used by second-order VFIs only.
+ * @param q_dot The configuration velocities. If empty, the VFI is first order and Jd_dot_q_dot is zero.
  * @return The geometry of the VFI. The error and the buffer are square distances.
  */
 VFI_manager::VFI_DISTANCE_DATA VFI_manager::_compute_rpoint_to_point(const DQ &robot_pose,
@@ -226,7 +228,9 @@ VFI_manager::VFI_DISTANCE_DATA VFI_manager::_compute_rpoint_to_point(const DQ &r
                                                                      const DQ &workspace_pose,
                                                                      const DQ &workspace_derivative,
                                                                      const double &safe_distance,
-                                                                     const double &buffer) const
+                                                                     const double &buffer,
+                                                                     const MatrixXd &robot_pose_jacobian_derivative,
+                                                                     const VectorXd &q_dot) const
 {
     const double square_safe_distance = pow(safe_distance, 2);
     const DQ p = robot_pose.translation();
@@ -240,6 +244,17 @@ VFI_manager::VFI_DISTANCE_DATA VFI_manager::_compute_rpoint_to_point(const DQ &r
     data.error    = square_error;
     data.buffer   = pow(buffer, 2);
     data.residual = DQ_Kinematics::point_to_point_residual(p, p_, workspace_derivative);
+    if (q_dot.size() > 0)
+    {
+        // Second-order VFI. For a static workspace point, the second derivative of D = ||t - p||^2 is
+        // D_ddot = Jd*q_ddot + Jd_dot*q_dot, where Jd_dot*q_dot = 2*||Jt*q_dot||^2 + 2*<t - p, Jt_dot*q_dot>.
+        if (workspace_derivative != DQ(0))
+            throw std::runtime_error("VFI_manager: Second-order RPOINT_TO_POINT VFIs require a static workspace point.");
+        const MatrixXd Jt_dot = DQ_Kinematics::translation_jacobian_derivative(robot_pose_jacobian,
+                                                                               robot_pose_jacobian_derivative,
+                                                                               robot_pose, q_dot);
+        data.Jd_dot_q_dot = 2*(Jt*q_dot).squaredNorm() + 2*vec4(p - p_).dot(Jt_dot*q_dot);
+    }
     //#############-log data-###############
     const double d = std::sqrt(square_d);
     data.log.vfi_class = VFI_CLASS::RPOINT_TO_POINT;
@@ -262,6 +277,8 @@ VFI_manager::VFI_DISTANCE_DATA VFI_manager::_compute_rpoint_to_point(const DQ &r
  * @param workspace_derivative The time derivative of the workspace plane.
  * @param safe_distance The safe distance.
  * @param buffer The buffer distance.
+ * @param robot_pose_jacobian_derivative The time derivative of robot_pose_jacobian. Used by second-order VFIs only.
+ * @param q_dot The configuration velocities. If empty, the VFI is first order. Second-order VFIs are not supported yet.
  * @return The geometry of the VFI.
  */
 VFI_manager::VFI_DISTANCE_DATA VFI_manager::_compute_rpoint_to_plane(const DQ &robot_pose,
@@ -270,8 +287,14 @@ VFI_manager::VFI_DISTANCE_DATA VFI_manager::_compute_rpoint_to_plane(const DQ &r
                                                                      const DQ &workspace_attached_direction,
                                                                      const DQ &workspace_derivative,
                                                                      const double &safe_distance,
-                                                                     const double &buffer) const
+                                                                     const double &buffer,
+                                                                     const MatrixXd &robot_pose_jacobian_derivative,
+                                                                     const VectorXd &q_dot) const
 {
+    // Second-order VFIs (LEVEL::ACCELERATIONS) are not supported yet. To add them, compute data.Jd_dot_q_dot
+    // from robot_pose_jacobian_derivative and q_dot, as in _compute_rpoint_to_point(), and remove this check.
+    if (q_dot.size() > 0)
+        throw std::runtime_error("VFI_manager: Second-order RPOINT_TO_PLANE VFIs are not supported yet.");
     const DQ p = robot_pose.translation();
     const DQ& x_ = workspace_pose;
     const DQ plane_normal = x_.P()*workspace_attached_direction*x_.P().conj();
@@ -307,6 +330,8 @@ VFI_manager::VFI_DISTANCE_DATA VFI_manager::_compute_rpoint_to_plane(const DQ &r
  * @param workspace_derivative The time derivative of the workspace line.
  * @param safe_distance The safe distance.
  * @param buffer The buffer distance.
+ * @param robot_pose_jacobian_derivative The time derivative of robot_pose_jacobian. Used by second-order VFIs only.
+ * @param q_dot The configuration velocities. If empty, the VFI is first order. Second-order VFIs are not supported yet.
  * @return The geometry of the VFI. The error and the buffer are square distances.
  */
 VFI_manager::VFI_DISTANCE_DATA VFI_manager::_compute_rpoint_to_line(const DQ &robot_pose,
@@ -315,8 +340,14 @@ VFI_manager::VFI_DISTANCE_DATA VFI_manager::_compute_rpoint_to_line(const DQ &ro
                                                                     const DQ &workspace_attached_direction,
                                                                     const DQ &workspace_derivative,
                                                                     const double &safe_distance,
-                                                                    const double &buffer) const
+                                                                    const double &buffer,
+                                                                    const MatrixXd &robot_pose_jacobian_derivative,
+                                                                    const VectorXd &q_dot) const
 {
+    // Second-order VFIs (LEVEL::ACCELERATIONS) are not supported yet. To add them, compute data.Jd_dot_q_dot
+    // from robot_pose_jacobian_derivative and q_dot, as in _compute_rpoint_to_point(), and remove this check.
+    if (q_dot.size() > 0)
+        throw std::runtime_error("VFI_manager: Second-order RPOINT_TO_LINE VFIs are not supported yet.");
     const DQ& x= workspace_pose;
     const DQ l_= (x.P())*workspace_attached_direction*(x.P().conj());
     const DQ p_= x.translation();
@@ -358,6 +389,8 @@ VFI_manager::VFI_DISTANCE_DATA VFI_manager::_compute_rpoint_to_line(const DQ &ro
  * @param workspace_derivative The time derivative of the workspace line.
  * @param safe_distance The safe angle in degrees.
  * @param buffer The buffer angle in degrees.
+ * @param robot_pose_jacobian_derivative The time derivative of robot_pose_jacobian. Used by second-order VFIs only.
+ * @param q_dot The configuration velocities. If empty, the VFI is first order. Second-order VFIs are not supported yet.
  * @return The geometry of the VFI. The error and the buffer are expressed with f(phi) = 2-2*cos(phi).
  */
 VFI_manager::VFI_DISTANCE_DATA VFI_manager::_compute_rline_to_line_angle(const DQ &robot_pose,
@@ -367,8 +400,14 @@ VFI_manager::VFI_DISTANCE_DATA VFI_manager::_compute_rline_to_line_angle(const D
                                                                          const DQ &workspace_attached_direction,
                                                                          const DQ &workspace_derivative,
                                                                          const double &safe_distance,
-                                                                         const double &buffer) const
+                                                                         const double &buffer,
+                                                                         const MatrixXd &robot_pose_jacobian_derivative,
+                                                                         const VectorXd &q_dot) const
 {
+    // Second-order VFIs (LEVEL::ACCELERATIONS) are not supported yet. To add them, compute data.Jd_dot_q_dot
+    // from robot_pose_jacobian_derivative and q_dot, as in _compute_rpoint_to_point(), and remove this check.
+    if (q_dot.size() > 0)
+        throw std::runtime_error("VFI_manager: Second-order RLINE_TO_LINE_ANGLE VFIs are not supported yet.");
     const DQ workspace_line = (workspace_pose.P())*workspace_attached_direction*(workspace_pose.P().conj());
     const double safe_angle = safe_distance*(pi/180);  //Convert to radians
     const double buffer_angle = buffer*(pi/180);  //Convert to radians
@@ -407,13 +446,19 @@ VFI_manager::VFI_DISTANCE_DATA VFI_manager::_compute_rline_to_line_angle(const D
  * @param robot_pose_two The pose of the frame attached to the second robot point.
  * @param robot_pose_jacobian_two The pose Jacobian of robot_pose_two.
  * @param safe_distance The safe distance.
+ * @param robot_pose_jacobian_derivative_one The time derivative of robot_pose_jacobian_one. Used by second-order VFIs only.
+ * @param robot_pose_jacobian_derivative_two The time derivative of robot_pose_jacobian_two. Used by second-order VFIs only.
+ * @param q_dot The configuration velocities. If empty, the VFI is first order and Jd_dot_q_dot is zero.
  * @return The geometry of the VFI. The error is a square distance.
  */
 VFI_manager::VFI_DISTANCE_DATA VFI_manager::_compute_rpoint_to_rpoint(const DQ &robot_pose_one,
                                                                       const MatrixXd &robot_pose_jacobian_one,
                                                                       const DQ &robot_pose_two,
                                                                       const MatrixXd &robot_pose_jacobian_two,
-                                                                      const double &safe_distance) const
+                                                                      const double &safe_distance,
+                                                                      const MatrixXd &robot_pose_jacobian_derivative_one,
+                                                                      const MatrixXd &robot_pose_jacobian_derivative_two,
+                                                                      const VectorXd &q_dot) const
 {
     const double square_safe_distance = pow(safe_distance, 2);
     const DQ& x1 = robot_pose_one;
@@ -432,6 +477,18 @@ VFI_manager::VFI_DISTANCE_DATA VFI_manager::_compute_rpoint_to_rpoint(const DQ &
     data.error    = square_error;
     data.buffer   = 0;
     data.residual = 0;
+    if (q_dot.size() > 0)
+    {
+        // Second-order VFI. The second derivative of D = ||t1 - t2||^2 is D_ddot = Jd*q_ddot + Jd_dot*q_dot, where
+        // Jd_dot*q_dot = 2*||(Jt1 - Jt2)*q_dot||^2 + 2*<t1 - t2, (Jt1_dot - Jt2_dot)*q_dot>.
+        const MatrixXd J1_ = DQ_robotics_extensions::Numpy::resize(J1, 8, dim_configuration_);
+        const MatrixXd J2_ = DQ_robotics_extensions::Numpy::resize(J2, 8, dim_configuration_);
+        const MatrixXd J1_dot = DQ_robotics_extensions::Numpy::resize(robot_pose_jacobian_derivative_one, 8, dim_configuration_);
+        const MatrixXd J2_dot = DQ_robotics_extensions::Numpy::resize(robot_pose_jacobian_derivative_two, 8, dim_configuration_);
+        const MatrixXd Jt1_dot = DQ_Kinematics::translation_jacobian_derivative(J1_, J1_dot, x1, q_dot);
+        const MatrixXd Jt2_dot = DQ_Kinematics::translation_jacobian_derivative(J2_, J2_dot, x2, q_dot);
+        data.Jd_dot_q_dot = 2*((Jt1 - Jt2)*q_dot).squaredNorm() + 2*vec4(t1 - t2).dot((Jt1_dot - Jt2_dot)*q_dot);
+    }
     //#############-log data-###############
     const double d = std::sqrt(square_d);
     data.log.vfi_class = VFI_CLASS::RPOINT_TO_POINT;
@@ -456,6 +513,8 @@ VFI_manager::VFI_DISTANCE_DATA VFI_manager::_compute_rpoint_to_rpoint(const DQ &
  * @param workspace_derivative The time derivative of the workspace primitive.
  * @param safe_distance The safe distance (in degrees for RLINE_TO_LINE_ANGLE).
  * @param buffer The buffer (in degrees for RLINE_TO_LINE_ANGLE).
+ * @param robot_pose_jacobian_derivative The time derivative of robot_pose_jacobian. Used by second-order VFIs only.
+ * @param q_dot The configuration velocities. If empty, the VFI is first order.
  * @return The geometry of the VFI.
  */
 VFI_manager::VFI_DISTANCE_DATA VFI_manager::_compute_environment_to_robot_data(const VFI_CLASS &vfi_class,
@@ -466,26 +525,32 @@ VFI_manager::VFI_DISTANCE_DATA VFI_manager::_compute_environment_to_robot_data(c
                                                                                const DQ &workspace_attached_direction,
                                                                                const DQ &workspace_derivative,
                                                                                const double &safe_distance,
-                                                                               const double &buffer) const
+                                                                               const double &buffer,
+                                                                               const MatrixXd &robot_pose_jacobian_derivative,
+                                                                               const VectorXd &q_dot) const
 {
     switch(vfi_class)
     {
     case VFI_CLASS::RPOINT_TO_POINT:
         return _compute_rpoint_to_point(robot_pose, robot_pose_jacobian,
                                         workspace_pose, workspace_derivative,
-                                        safe_distance, buffer);
+                                        safe_distance, buffer,
+                                        robot_pose_jacobian_derivative, q_dot);
     case VFI_CLASS::RPOINT_TO_PLANE:
         return _compute_rpoint_to_plane(robot_pose, robot_pose_jacobian,
                                         workspace_pose, workspace_attached_direction, workspace_derivative,
-                                        safe_distance, buffer);
+                                        safe_distance, buffer,
+                                        robot_pose_jacobian_derivative, q_dot);
     case VFI_CLASS::RPOINT_TO_LINE:
         return _compute_rpoint_to_line(robot_pose, robot_pose_jacobian,
                                        workspace_pose, workspace_attached_direction, workspace_derivative,
-                                       safe_distance, buffer);
+                                       safe_distance, buffer,
+                                       robot_pose_jacobian_derivative, q_dot);
     case VFI_CLASS::RLINE_TO_LINE_ANGLE:
         return _compute_rline_to_line_angle(robot_pose, robot_pose_jacobian, robot_attached_direction,
                                             workspace_pose, workspace_attached_direction, workspace_derivative,
-                                            safe_distance, buffer);
+                                            safe_distance, buffer,
+                                            robot_pose_jacobian_derivative, q_dot);
     case VFI_CLASS::RLINE_TO_LINE:
         throw std::runtime_error("VFI_CLASS::RLINE_TO_LINE is unsupported");
     case VFI_CLASS::RLINE_TO_POINT:

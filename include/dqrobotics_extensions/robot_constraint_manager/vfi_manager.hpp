@@ -82,6 +82,7 @@ protected:
         double error;       // The distance error, in the units used by the VFI (e.g., square distance)
         double buffer;      // The buffer, in the same units as the error
         double residual;    // The residual
+        double Jd_dot_q_dot = 0; // The term Jd_dot*q_dot of second-order VFIs, for a static workspace. Zero for first-order VFIs.
         VFI_LOG_DATA log;
     };
 
@@ -117,7 +118,9 @@ protected:
                                                const DQ& workspace_pose,
                                                const DQ& workspace_derivative,
                                                const double& safe_distance,
-                                               const double& buffer) const;
+                                               const double& buffer,
+                                               const MatrixXd& robot_pose_jacobian_derivative = MatrixXd(),
+                                               const VectorXd& q_dot = VectorXd()) const;
 
     VFI_DISTANCE_DATA _compute_rpoint_to_plane(const DQ& robot_pose,
                                                const MatrixXd& robot_pose_jacobian,
@@ -125,7 +128,9 @@ protected:
                                                const DQ& workspace_attached_direction,
                                                const DQ& workspace_derivative,
                                                const double& safe_distance,
-                                               const double& buffer) const;
+                                               const double& buffer,
+                                               const MatrixXd& robot_pose_jacobian_derivative = MatrixXd(),
+                                               const VectorXd& q_dot = VectorXd()) const;
 
     VFI_DISTANCE_DATA _compute_rpoint_to_line(const DQ& robot_pose,
                                               const MatrixXd& robot_pose_jacobian,
@@ -133,7 +138,9 @@ protected:
                                               const DQ& workspace_attached_direction,
                                               const DQ& workspace_derivative,
                                               const double& safe_distance,
-                                              const double& buffer) const;
+                                              const double& buffer,
+                                              const MatrixXd& robot_pose_jacobian_derivative = MatrixXd(),
+                                              const VectorXd& q_dot = VectorXd()) const;
 
     VFI_DISTANCE_DATA _compute_rline_to_line_angle(const DQ& robot_pose,
                                                    const MatrixXd& robot_pose_jacobian,
@@ -142,13 +149,18 @@ protected:
                                                    const DQ& workspace_attached_direction,
                                                    const DQ& workspace_derivative,
                                                    const double& safe_distance,
-                                                   const double& buffer) const;
+                                                   const double& buffer,
+                                                   const MatrixXd& robot_pose_jacobian_derivative = MatrixXd(),
+                                                   const VectorXd& q_dot = VectorXd()) const;
 
     VFI_DISTANCE_DATA _compute_rpoint_to_rpoint(const DQ& robot_pose_one,
                                                 const MatrixXd& robot_pose_jacobian_one,
                                                 const DQ& robot_pose_two,
                                                 const MatrixXd& robot_pose_jacobian_two,
-                                                const double& safe_distance) const;
+                                                const double& safe_distance,
+                                                const MatrixXd& robot_pose_jacobian_derivative_one = MatrixXd(),
+                                                const MatrixXd& robot_pose_jacobian_derivative_two = MatrixXd(),
+                                                const VectorXd& q_dot = VectorXd()) const;
 
     VFI_DISTANCE_DATA _compute_environment_to_robot_data(const VFI_CLASS& vfi_class,
                                                          const DQ& robot_pose,
@@ -158,7 +170,9 @@ protected:
                                                          const DQ& workspace_attached_direction,
                                                          const DQ& workspace_derivative,
                                                          const double& safe_distance,
-                                                         const double& buffer) const;
+                                                         const double& buffer,
+                                                         const MatrixXd& robot_pose_jacobian_derivative = MatrixXd(),
+                                                         const VectorXd& q_dot = VectorXd()) const;
 
     VectorXd q_dot_min_ = VectorXd::Zero(0);
     VectorXd q_dot_max_ = VectorXd::Zero(0);

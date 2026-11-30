@@ -32,6 +32,7 @@
 #include <dqrobotics/robots/FrankaEmikaPandaRobot.h>
 #include <dqrobotics/robot_modeling/DQ_SerialManipulatorMDH.h>
 #include <dqrobotics_extensions/robot_constraint_manager/vfi_manager.hpp>
+#include <dqrobotics_extensions/robot_constraint_manager/numpy.hpp>
 #include <algorithm>
 #include <cmath>
 #include <string>
@@ -56,6 +57,16 @@ struct EnvironmentCase{
     double safe_distance;
     double buffer;
     double vfi_gain;
+};
+
+// Exposes the protected methods that compute the geometry of the VFIs.
+class VFIManagerProbe : public VFI_manager
+{
+public:
+    using VFI_manager::VFI_manager;
+    using VFI_manager::VFI_DISTANCE_DATA;
+    using VFI_manager::_compute_environment_to_robot_data;
+    using VFI_manager::_compute_rpoint_to_rpoint;
 };
 
 struct ReferenceRow{
@@ -401,6 +412,108 @@ TEST_F(VFIManagerCharacterizationTest, LogDataRobotToRobotMatchesReference)
     EXPECT_NEAR(square_distance_error, value - data.safe_distance*data.safe_distance, 1e-12);
     EXPECT_EQ(angle, -1);
     EXPECT_EQ(vfi_class, "RPOINT_TO_POINT");
+}
+
+//----------------------Second-order term Jd_dot*q_dot----------------------------------------
+// The term Jd_dot*q_dot is compared with the second derivative of the distance function along q(tau) = q + tau*q_dot.
+// Since q_ddot = 0 along this path, D_ddot = Jd_dot*q_dot when the workspace is static.
+
+class VFIManagerSecondOrderTest : public VFIManagerCharacterizationTest {
+protected:
+    const VectorXd q_dot_ = (VectorXd(7) << 0.3, -0.2, 0.5, 0.1, -0.4, 0.25, 0.6).finished();
+    static constexpr double h_ = 1e-4;   // Finite-difference step along q(tau)
+
+    template<typename F>
+    double second_derivative_along_q_dot(const F& f) const
+    {
+        return (f(q_ + h_*q_dot_) - 2*f(q_) + f(q_ - h_*q_dot_))/(h_*h_);
+    }
+
+    // The pose Jacobian and its time derivative of a frame attached to joint_index, with columns for every joint.
+    std::tuple<MatrixXd, MatrixXd> pose_jacobian_and_derivative(const int& joint_index, const DQ& offset) const
+    {
+        const MatrixXd J = haminus8(offset)*robot_->pose_jacobian(q_, joint_index);
+        const MatrixXd J_dot = haminus8(offset)*robot_->pose_jacobian_derivative(q_, q_dot_, joint_index);
+        return {Numpy::resize(J, 8, n_), Numpy::resize(J_dot, 8, n_)};
+    }
+
+    EnvironmentCase static_point_case() const
+    {
+        return {"RPOINT_TO_POINT", VFI_CLASS::RPOINT_TO_POINT,
+                1 + 0.5*E_*(0.4*i_ + 0.2*j_ + 0.6*k_), k_, k_, DQ(0), 0.1, 0.02, 2.0};
+    }
+
+    VFIManagerProbe::VFI_DISTANCE_DATA compute_environment_to_robot(const EnvironmentCase& c,
+                                                                    const MatrixXd& J,
+                                                                    const MatrixXd& J_dot,
+                                                                    const VectorXd& q_dot) const
+    {
+        VFIManagerProbe vfi_manager(n_);
+        return vfi_manager._compute_environment_to_robot_data(c.vfi_class, robot_pose(q_), J, c.robot_attached_direction,
+                                                              c.workspace_pose, c.workspace_attached_direction,
+                                                              c.workspace_derivative, c.safe_distance, c.buffer,
+                                                              J_dot, q_dot);
+    }
+};
+
+TEST_F(VFIManagerSecondOrderTest, RPointToPointMatchesReference)
+{
+    const auto c = static_point_case();
+    const auto [J, J_dot] = pose_jacobian_and_derivative(joint_index_, offset_);
+    const auto data = compute_environment_to_robot(c, J, J_dot, q_dot_);
+
+    const double reference = second_derivative_along_q_dot([&](const VectorXd& q){ return distance_function(c, q); });
+    EXPECT_NEAR(data.Jd_dot_q_dot, reference, 1e-6);
+}
+
+TEST_F(VFIManagerSecondOrderTest, RobotToRobotPointMatchesReference)
+{
+    const auto [J1, J1_dot] = pose_jacobian_and_derivative(joint_index_two_, offset_two_);
+    const auto [J2, J2_dot] = pose_jacobian_and_derivative(joint_index_, offset_);
+    const DQ x1 = robot_->fkm(q_, joint_index_two_)*offset_two_;
+
+    VFIManagerProbe vfi_manager(n_);
+    const auto data = vfi_manager._compute_rpoint_to_rpoint(x1, J1, robot_pose(q_), J2, 0.3, J1_dot, J2_dot, q_dot_);
+
+    const double reference = second_derivative_along_q_dot([&](const VectorXd& q){ return robot_to_robot_squared_distance(q); });
+    EXPECT_NEAR(data.Jd_dot_q_dot, reference, 1e-6);
+}
+
+TEST_F(VFIManagerSecondOrderTest, FirstOrderDataIsUnchanged)
+{
+    // Without q_dot, the VFI is first order: Jd_dot_q_dot is zero, and the other fields do not depend on q_dot.
+    const auto c = static_point_case();
+    const auto [J, J_dot] = pose_jacobian_and_derivative(joint_index_, offset_);
+    const auto first_order = compute_environment_to_robot(c, J, MatrixXd(), VectorXd());
+    const auto second_order = compute_environment_to_robot(c, J, J_dot, q_dot_);
+    EXPECT_EQ(first_order.Jd_dot_q_dot, 0);
+    EXPECT_EQ(first_order.Jd, second_order.Jd);
+    EXPECT_EQ(first_order.error, second_order.error);
+    EXPECT_EQ(first_order.buffer, second_order.buffer);
+    EXPECT_EQ(first_order.residual, second_order.residual);
+}
+
+TEST_F(VFIManagerSecondOrderTest, RPointToPointRejectsMovingWorkspacePoint)
+{
+    auto c = static_point_case();
+    c.workspace_derivative = 0.1*i_;
+    const auto [J, J_dot] = pose_jacobian_and_derivative(joint_index_, offset_);
+    EXPECT_THROW(compute_environment_to_robot(c, J, J_dot, q_dot_), std::runtime_error);
+}
+
+TEST_F(VFIManagerSecondOrderTest, UnsupportedClassesThrow)
+{
+    // When a VFI class gets second-order support, remove it from this test and add a test that compares its
+    // Jd_dot_q_dot with the reference, as in RPointToPointMatchesReference.
+    const auto [J, J_dot] = pose_jacobian_and_derivative(joint_index_, offset_);
+    for (const auto& c : environment_cases())
+    {
+        if (c.vfi_class == VFI_CLASS::RPOINT_TO_POINT)
+            continue;
+        SCOPED_TRACE(c.tag);
+        EXPECT_THROW(compute_environment_to_robot(c, J, J_dot, q_dot_), std::runtime_error);
+        EXPECT_NO_THROW(compute_environment_to_robot(c, J, MatrixXd(), VectorXd()));
+    }
 }
 
 }
