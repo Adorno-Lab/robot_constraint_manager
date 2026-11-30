@@ -250,7 +250,9 @@ protected:
         return data;
     }
 
-    void expect_single_row(const std::tuple<MatrixXd, VectorXd>& constraints, const ReferenceRow& reference) const
+    void expect_single_row(const std::tuple<MatrixXd, VectorXd>& constraints,
+                           const ReferenceRow& reference,
+                           const double& b_tolerance = tolerance_) const
     {
         const auto& [A, b] = constraints;
         ASSERT_EQ(A.rows(), 1);
@@ -258,7 +260,7 @@ protected:
         ASSERT_EQ(b.size(), 1);
         EXPECT_LT((A.row(0) - reference.A).cwiseAbs().maxCoeff(), tolerance_)
             << "A = " << A << "\nreference = " << reference.A;
-        EXPECT_NEAR(b(0), reference.b, tolerance_);
+        EXPECT_NEAR(b(0), reference.b, b_tolerance);
     }
 
     // Robot-to-robot case: a point attached to the second joint and a point attached to the last joint.
@@ -503,17 +505,157 @@ TEST_F(VFIManagerSecondOrderTest, RPointToPointRejectsMovingWorkspacePoint)
 
 TEST_F(VFIManagerSecondOrderTest, UnsupportedClassesThrow)
 {
-    // When a VFI class gets second-order support, remove it from this test and add a test that compares its
-    // Jd_dot_q_dot with the reference, as in RPointToPointMatchesReference.
+    // When a VFI class gets second-order support, remove it from this test and add tests that compare its
+    // Jd_dot_q_dot and its inequality with the references, as in RPointToPointMatchesReference and
+    // AccelerationLevelRPointToPointMatchesReference.
     const auto [J, J_dot] = pose_jacobian_and_derivative(joint_index_, offset_);
-    for (const auto& c : environment_cases())
+    for (auto c : environment_cases())
     {
         if (c.vfi_class == VFI_CLASS::RPOINT_TO_POINT)
             continue;
         SCOPED_TRACE(c.tag);
         EXPECT_THROW(compute_environment_to_robot(c, J, J_dot, q_dot_), std::runtime_error);
         EXPECT_NO_THROW(compute_environment_to_robot(c, J, MatrixXd(), VectorXd()));
+
+        c.workspace_derivative = DQ(0);
+        auto data = environment_build_data(c, DIRECTION::RESTRICTED_ZONE);
+        data.vfi_gain = 1.0;
+        data.vfi_derivative_gain = 3.0;
+        VFI_manager vfi_manager(n_, VFI_Framework::LEVEL::ACCELERATIONS);
+        EXPECT_THROW(vfi_manager.add_vfi_constraint(data, 0, robot_, q_, q_dot_, robot_, q_, q_dot_), std::runtime_error);
     }
+}
+
+//----------------------Second-order inequalities----------------------------------------
+
+class VFIManagerAccelerationLevelTest : public VFIManagerSecondOrderTest {
+protected:
+    // The gains satisfy vfi_derivative_gain^2 - 4*vfi_gain > 0 for the vfi_gain of the test cases.
+    const double vfi_derivative_gain_ = 3.0;
+    static constexpr double b_tolerance_ = 1e-6; // The reference of Jd_dot*q_dot is a second difference.
+
+    // The second-order VFI for a static workspace, with eta_1 = vfi_derivative_gain and eta_2 = vfi_gain:
+    //   RESTRICTED_ZONE: -Jd*q_ddot <= eta_2*(error - buffer) + eta_1*Jd*q_dot + Jd_dot*q_dot
+    //   SAFE_ZONE:        Jd*q_ddot <= -(eta_2*(error + buffer) + eta_1*Jd*q_dot + Jd_dot*q_dot)
+    ReferenceRow second_order_reference_row(const RowVectorXd& Jd,
+                                            const double& error,
+                                            const double& buffer,
+                                            const double& Jd_dot_q_dot,
+                                            const double& vfi_gain,
+                                            const DIRECTION& direction) const
+    {
+        const double residual = vfi_derivative_gain_*Jd.dot(q_dot_) + Jd_dot_q_dot;
+        if (direction == DIRECTION::RESTRICTED_ZONE)
+            return {-Jd, vfi_gain*(error - buffer) + residual};
+        return {Jd, -(vfi_gain*(error + buffer) + residual)};
+    }
+};
+
+TEST_F(VFIManagerAccelerationLevelTest, RPointToPointMatchesReference)
+{
+    const auto c = static_point_case();
+    const auto distance = [&](const VectorXd& q){ return distance_function(c, q); };
+    const RowVectorXd Jd = finite_difference_jacobian(distance);
+    const double error = distance(q_) - c.safe_distance*c.safe_distance;
+    const double Jd_dot_q_dot = second_derivative_along_q_dot(distance);
+    for (const auto& direction : directions_)
+    {
+        SCOPED_TRACE(VFI_Framework::map_vfiDirection_to_string(direction));
+        auto data = environment_build_data(c, direction);
+        data.vfi_derivative_gain = vfi_derivative_gain_;
+        VFI_manager vfi_manager(n_, VFI_Framework::LEVEL::ACCELERATIONS);
+        vfi_manager.add_vfi_constraint(data, 0, robot_, q_, q_dot_, robot_, q_, q_dot_);
+        expect_single_row(vfi_manager.get_inequality_constraints(),
+                          second_order_reference_row(Jd, error, c.buffer*c.buffer, Jd_dot_q_dot, c.vfi_gain, direction),
+                          b_tolerance_);
+    }
+}
+
+TEST_F(VFIManagerAccelerationLevelTest, RobotToRobotPointMatchesReference)
+{
+    auto data = robot_to_robot_build_data();
+    data.vfi_derivative_gain = vfi_derivative_gain_;
+    VFI_manager vfi_manager(n_, VFI_Framework::LEVEL::ACCELERATIONS);
+    vfi_manager.add_vfi_constraint(data, 0, robot_, q_, q_dot_, robot_, q_, q_dot_);
+
+    // As in the first-order VFI, the direction and the buffer of ROBOT_TO_ROBOT are not used.
+    const auto distance = [&](const VectorXd& q){ return robot_to_robot_squared_distance(q); };
+    const RowVectorXd Jd = finite_difference_jacobian(distance);
+    const double error = distance(q_) - data.safe_distance*data.safe_distance;
+    expect_single_row(vfi_manager.get_inequality_constraints(),
+                      second_order_reference_row(Jd, error, 0, second_derivative_along_q_dot(distance),
+                                                 data.vfi_gain, DIRECTION::RESTRICTED_ZONE),
+                      b_tolerance_);
+}
+
+TEST_F(VFIManagerAccelerationLevelTest, VelocityLevelIgnoresConfigurationVelocities)
+{
+    // For LEVEL::VELOCITIES, the overload with q_dot builds the same constraints as the overload without it.
+    std::vector<VFI_manager::VFI_BUILD_DATA> build_data = {robot_to_robot_build_data()};
+    for (const auto& c : environment_cases())
+        build_data.push_back(environment_build_data(c, DIRECTION::SAFE_ZONE));
+    for (const auto& data : build_data)
+    {
+        SCOPED_TRACE(data.tag);
+        VFI_manager without_q_dot(n_);
+        without_q_dot.add_vfi_constraint(data, 0, robot_, q_, robot_, q_);
+        VFI_manager with_q_dot(n_);
+        with_q_dot.add_vfi_constraint(data, 0, robot_, q_, q_dot_, robot_, q_, q_dot_);
+        const auto [A, b] = without_q_dot.get_inequality_constraints();
+        const auto [A_q_dot, b_q_dot] = with_q_dot.get_inequality_constraints();
+        EXPECT_EQ(A, A_q_dot);
+        EXPECT_EQ(b, b_q_dot);
+    }
+}
+
+TEST_F(VFIManagerAccelerationLevelTest, FirstOrderMethodsThrow)
+{
+    VFI_manager vfi_manager(n_, VFI_Framework::LEVEL::ACCELERATIONS);
+    auto data = environment_build_data(static_point_case(), DIRECTION::RESTRICTED_ZONE);
+    data.vfi_derivative_gain = vfi_derivative_gain_;
+    EXPECT_THROW(vfi_manager.add_vfi_constraint(data, 0, robot_, q_, robot_, q_), std::runtime_error);
+    EXPECT_THROW(vfi_manager.add_vfi_constraint(data, 0, robot_, q_, VectorXd(), robot_, q_, VectorXd()),
+                 std::runtime_error);
+
+    const DQ x = robot_pose(q_);
+    const MatrixXd J = haminus8(offset_)*robot_->pose_jacobian(q_, joint_index_);
+#pragma GCC diagnostic push
+#pragma GCC diagnostic ignored "-Wdeprecated-declarations"
+    EXPECT_THROW(vfi_manager.add_vfi_constraint(data.tag, 0, data.direction, data.vfi_class, data.safe_distance,
+                                                data.vfi_gain, J, x, k_, data.environment_poses.at(0), k_),
+                 std::runtime_error);
+#pragma GCC diagnostic pop
+    EXPECT_THROW(vfi_manager.add_vfi_rpoint_to_rpoint("R2R", 0, 0.3, 1.0, {J, x}, {J, x}), std::runtime_error);
+
+    vfi_manager.set_configuration_limits({-VectorXd::Ones(n_), VectorXd::Ones(n_)});
+    vfi_manager.set_configuration_velocity_limits({-VectorXd::Ones(n_), VectorXd::Ones(n_)});
+    EXPECT_THROW(vfi_manager.add_configuration_limits(1.0, q_), std::runtime_error);
+    EXPECT_THROW(vfi_manager.add_configuration_velocity_limits(), std::runtime_error);
+}
+
+TEST_F(VFIManagerAccelerationLevelTest, RejectsInvalidGains)
+{
+    // The gains must satisfy vfi_gain > 0, vfi_derivative_gain > 0, and vfi_derivative_gain^2 - 4*vfi_gain > 0.
+    const std::vector<std::pair<double, double>> invalid_gains = {
+        {1.0, 0.0},     // vfi_derivative_gain is not set
+        {1.0, 2.0},     // vfi_derivative_gain^2 - 4*vfi_gain = 0
+        {1.0, 1.0},     // vfi_derivative_gain^2 - 4*vfi_gain < 0
+        {-1.0, 3.0},    // vfi_gain < 0
+        {1.0, -3.0},    // vfi_derivative_gain < 0
+    };
+    auto data = environment_build_data(static_point_case(), DIRECTION::RESTRICTED_ZONE);
+    for (const auto& [vfi_gain, vfi_derivative_gain] : invalid_gains)
+    {
+        SCOPED_TRACE("vfi_gain = " + std::to_string(vfi_gain) + ", vfi_derivative_gain = " + std::to_string(vfi_derivative_gain));
+        data.vfi_gain = vfi_gain;
+        data.vfi_derivative_gain = vfi_derivative_gain;
+        VFI_manager vfi_manager(n_, VFI_Framework::LEVEL::ACCELERATIONS);
+        EXPECT_THROW(vfi_manager.add_vfi_constraint(data, 0, robot_, q_, q_dot_, robot_, q_, q_dot_), std::runtime_error);
+    }
+    data.vfi_gain = 1.0;
+    data.vfi_derivative_gain = 2.1;
+    VFI_manager vfi_manager(n_, VFI_Framework::LEVEL::ACCELERATIONS);
+    EXPECT_NO_THROW(vfi_manager.add_vfi_constraint(data, 0, robot_, q_, q_dot_, robot_, q_, q_dot_));
 }
 
 }

@@ -162,15 +162,18 @@ TEST_F(RobotConstraintManagerV3Test, RejectsNullPointers)
     EXPECT_THROW(RobotConstraintManager(robot_, nullptr, config_file_), std::runtime_error);
 }
 
-TEST_F(RobotConstraintManagerV3Test, RejectsAccelerationLevel)
+TEST_F(RobotConstraintManagerV3Test, AccelerationLevelReachesVfiManager)
 {
-    // Second-order VFIs are not supported yet. The level must reach the VFI_manager, which rejects it,
-    // instead of silently building first-order constraints.
-    EXPECT_THROW(RobotConstraintManager(robot_, std::make_shared<VFIConfigurationFileYaml>(), config_file_,
-                                        false, VFI_Framework::LEVEL::ACCELERATIONS),
-                 std::runtime_error);
-    EXPECT_NO_THROW(RobotConstraintManager(robot_, std::make_shared<VFIConfigurationFileYaml>(), config_file_,
-                                           false, VFI_Framework::LEVEL::VELOCITIES));
+    // RobotConstraintManager does not support second-order VFIs yet. The level must reach the VFI_manager, which
+    // rejects the constraints built without the configuration velocities, instead of silently building
+    // first-order constraints.
+    RobotConstraintManager rcm_accelerations(robot_, std::make_shared<VFIConfigurationFileYaml>(), config_file_,
+                                             false, VFI_Framework::LEVEL::ACCELERATIONS);
+    EXPECT_THROW(rcm_accelerations.get_inequality_constraints(q_home_, false, false), std::runtime_error);
+
+    RobotConstraintManager rcm_velocities(robot_, std::make_shared<VFIConfigurationFileYaml>(), config_file_,
+                                          false, VFI_Framework::LEVEL::VELOCITIES);
+    EXPECT_NO_THROW(rcm_velocities.get_inequality_constraints(q_home_, false, false));
 }
 
 //----------------------Build data----------------------------------------
