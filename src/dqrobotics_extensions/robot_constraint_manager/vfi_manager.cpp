@@ -768,7 +768,6 @@ void VFI_manager::add_vfi_constraint(const VFI_BUILD_DATA& build_data,
     if (q1_dot.size() == 0 || (build_data.vfi_type == VFI_TYPE::ROBOT_TO_ROBOT && q2_dot.size() == 0))
         throw std::runtime_error("VFI_manager::add_vfi_constraint: Second-order VFIs (LEVEL::ACCELERATIONS) require the "
                                  "configuration velocities. However, the VFI TAG=\"" + build_data.tag + "\" received an empty q_dot.");
-    _check_second_order_gains(build_data.tag, build_data.vfi_gain, build_data.vfi_derivative_gain);
     _add_vfi_constraint_from_build_data(build_data, stack_position, robot_1, q1, q1_dot, robot_2, q2, q2_dot);
 }
 
@@ -815,6 +814,9 @@ void VFI_manager::_add_vfi_constraint_from_build_data(const VFI_BUILD_DATA& buil
                                                                           build_data.buffer,
                                                                           robot_pose_jacobian_derivative,
                                                                           q1_dot);
+        // The gains are checked after the geometry, so a VFI class without second-order support reports that first.
+        if (q1_dot.size() > 0)
+            _check_second_order_gains(build_data.tag, build_data.vfi_gain, build_data.vfi_derivative_gain);
         _add_vfi_constraint(data, build_data.vfi_gain, build_data.vfi_derivative_gain, q1_dot, build_data.direction);
         _update_vfi_parameters_map(build_data.tag, stack_position, data.log);
     }else
@@ -849,6 +851,8 @@ void VFI_manager::_add_vfi_constraint_from_build_data(const VFI_BUILD_DATA& buil
             // As in the first-order VFI, both entities share a single configuration vector. Therefore, q1_dot is used.
             const VFI_DISTANCE_DATA data = _compute_rpoint_to_rpoint(x1, J1, x2, J2, build_data.safe_distance,
                                                                      J1_dot, J2_dot, q1_dot);
+            if (q1_dot.size() > 0)
+                _check_second_order_gains(build_data.tag, build_data.vfi_gain, build_data.vfi_derivative_gain);
             _add_vfi_constraint(data, build_data.vfi_gain, build_data.vfi_derivative_gain, q1_dot,
                                 VFI_Framework::DIRECTION::RESTRICTED_ZONE);
             _update_vfi_parameters_map(build_data.tag, stack_position, data.log);

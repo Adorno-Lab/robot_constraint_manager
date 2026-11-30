@@ -76,6 +76,11 @@ private:
     //-----------------------------------------------------------------------------------------------
 
     VFIConfigurationFile::Data _get_data_v2(const std::string& tag) const;
+    VFI_manager::VFI_BUILD_DATA _get_vfi_build_data(const std::string& tag, const std::string& method_name) const;
+    std::tuple<MatrixXd, VectorXd> _get_inequality_constraints(const VectorXd& q,
+                                                               const VectorXd& q_dot,
+                                                               const bool& include_configuration_constraints,
+                                                               const bool& include_configuration_velocity_constraints);
 
     std::vector<VFIConfigurationFile::Data> data_list_;
     std::unordered_map<std::string, VFIConfigurationFile::Data> data_map_;
@@ -164,6 +169,10 @@ public:
                                                               const bool& include_configuration_constraints=true,
                                                               const bool& include_configuration_velocity_constraints=true
                                                               );
+    std::tuple<MatrixXd, VectorXd> get_inequality_constraints(const VectorXd& q,
+                                                              const VectorXd& q_dot,
+                                                              const bool& include_configuration_constraints=true,
+                                                              const bool& include_configuration_velocity_constraints=true);
 
     std::tuple<double, double, double, double, double, std::string> get_vfi_log_data(const std::string &tag) const;
     std::tuple<int, DQ, int, DQ> get_primitive_index_and_offset(const std::string& tag) const;
@@ -178,10 +187,11 @@ public:
     VFIConfigurationFile::DataV3 get_data_v3(const std::string& tag) const;
     VFIConfigurationFile::Document get_document() const;
 
-    //Methods to obtaint data from a VFIConfigurationFile::Data type
+    //Methods to obtaint the parameters of a VFI. The buffer and the gains can be updated after loading the configuration file.
     double get_buffer(const std::string& tag) const;
     double get_safe_distance(const std::string& tag) const;
     double get_vfi_gain(const std::string& tag) const;
+    double get_vfi_derivative_gain(const std::string& tag) const;
 
     std::string get_vfi_direction(const std::string& tag) const;
     std::string get_vfi_type(const std::string& tag) const;
@@ -207,6 +217,8 @@ public:
     void update_environment_entity_derivative(const std::string& name, const DQ& derivative);
     void update_robot_entity_offset(const std::string& name, const DQ& offset);
     void update_vfi_buffer(const std::string& tag, const double& buffer);
+    void set_vfi_gain(const std::string& tag, const double& vfi_gain);
+    void set_vfi_gains(const std::string& tag, const double& vfi_derivative_gain, const double& vfi_gain);
 
     void set_vfi_status(const std::string& tag, const bool& status);
     void enable_vfi(const std::string& tag);
