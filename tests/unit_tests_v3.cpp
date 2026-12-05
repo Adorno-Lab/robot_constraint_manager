@@ -162,15 +162,18 @@ TEST_F(RobotConstraintManagerV3Test, RejectsNullPointers)
     EXPECT_THROW(RobotConstraintManager(robot_, nullptr, config_file_), std::runtime_error);
 }
 
-TEST_F(RobotConstraintManagerV3Test, RejectsAccelerationLevel)
+TEST_F(RobotConstraintManagerV3Test, AccelerationLevelReachesVfiManager)
 {
-    // Second-order VFIs are not supported yet. The level must reach the VFI_manager, which rejects it,
-    // instead of silently building first-order constraints.
-    EXPECT_THROW(RobotConstraintManager(robot_, std::make_shared<VFIConfigurationFileYaml>(), config_file_,
-                                        false, VFI_Framework::LEVEL::ACCELERATIONS),
-                 std::runtime_error);
-    EXPECT_NO_THROW(RobotConstraintManager(robot_, std::make_shared<VFIConfigurationFileYaml>(), config_file_,
-                                           false, VFI_Framework::LEVEL::VELOCITIES));
+    // RobotConstraintManager does not support second-order VFIs yet. The level must reach the VFI_manager, which
+    // rejects the constraints built without the configuration velocities, instead of silently building
+    // first-order constraints.
+    RobotConstraintManager rcm_accelerations(robot_, std::make_shared<VFIConfigurationFileYaml>(), config_file_,
+                                             false, VFI_Framework::LEVEL::ACCELERATIONS);
+    EXPECT_THROW(rcm_accelerations.get_inequality_constraints(q_home_, false, false), std::runtime_error);
+
+    RobotConstraintManager rcm_velocities(robot_, std::make_shared<VFIConfigurationFileYaml>(), config_file_,
+                                          false, VFI_Framework::LEVEL::VELOCITIES);
+    EXPECT_NO_THROW(rcm_velocities.get_inequality_constraints(q_home_, false, false));
 }
 
 //----------------------Build data----------------------------------------
@@ -258,7 +261,10 @@ TEST_F(RobotConstraintManagerV3Test, DataAndDocumentGetters)
     const auto rcm = make_rcm();
     EXPECT_TRUE(std::holds_alternative<VCF::ENVIRONMENT_TO_ROBOT_DATA_V3>(rcm->get_data_v3("C3")));
     EXPECT_TRUE(std::holds_alternative<VCF::ROBOT_TO_ROBOT_DATA_V3>(rcm->get_data_v3("C2")));
+#pragma GCC diagnostic push
+#pragma GCC diagnostic ignored "-Wdeprecated-declarations"
     EXPECT_THROW(rcm->get_data("C3"), std::runtime_error);
+#pragma GCC diagnostic pop
 
     const auto document = rcm->get_document();
     ASSERT_TRUE(std::holds_alternative<VCF::DOCUMENT_V3>(document));
@@ -459,6 +465,133 @@ TEST_F(RobotConstraintManagerV3Test, TogglingVfisMatchesFreshManager)
             EXPECT_EQ(b, b_ref);
         }
     }
+}
+
+//----------------------Gains and buffer----------------------------------------
+
+TEST_F(RobotConstraintManagerV3Test, GainAndBufferGettersFollowTheUpdates)
+{
+    const auto rcm = make_rcm();
+    EXPECT_DOUBLE_EQ(rcm->get_vfi_derivative_gain("C4"), 0.0);
+
+    rcm->update_vfi_buffer("C4", 0.03);
+    EXPECT_DOUBLE_EQ(rcm->get_buffer("C4"), 0.03);
+
+    rcm->set_vfi_gain("C4", 1.5);
+    EXPECT_DOUBLE_EQ(rcm->get_vfi_gain("C4"), 1.5);
+    EXPECT_DOUBLE_EQ(rcm->get_vfi_build_data("C4").vfi_gain, 1.5);
+
+    rcm->set_vfi_gains("C4", 3.0, 2.0);
+    EXPECT_DOUBLE_EQ(rcm->get_vfi_derivative_gain("C4"), 3.0);
+    EXPECT_DOUBLE_EQ(rcm->get_vfi_gain("C4"), 2.0);
+    EXPECT_DOUBLE_EQ(rcm->get_vfi_build_data("C4").vfi_derivative_gain, 3.0);
+
+    // The other VFIs are not modified
+    EXPECT_DOUBLE_EQ(rcm->get_vfi_gain("C5"), 2.0);
+    EXPECT_DOUBLE_EQ(rcm->get_vfi_derivative_gain("C5"), 0.0);
+
+    EXPECT_THROW(rcm->get_buffer("missing"), std::runtime_error);
+    EXPECT_THROW(rcm->get_vfi_gain("missing"), std::runtime_error);
+    EXPECT_THROW(rcm->get_vfi_derivative_gain("missing"), std::runtime_error);
+    EXPECT_THROW(rcm->set_vfi_gain("missing", 1.0), std::runtime_error);
+    EXPECT_THROW(rcm->set_vfi_gains("missing", 3.0, 1.0), std::runtime_error);
+}
+
+//----------------------Second-order VFIs----------------------------------------
+
+class RobotConstraintManagerV3AccelerationTest : public RobotConstraintManagerV3Test {
+protected:
+    const VectorXd q_dot_ = (VectorXd(7) << 0.3, -0.2, 0.5, 0.1, -0.4, 0.25, 0.6).finished();
+    // C1 (RLINE_TO_LINE_ANGLE), C3 (RPOINT_TO_PLANE), and C4 (RPOINT_TO_LINE) do not support second-order VFIs yet.
+    const std::vector<std::string> unsupported_tags_ = {"C1", "C3", "C4"};
+
+    std::shared_ptr<RobotConstraintManager> make_acceleration_rcm() const
+    {
+        const auto rcm = std::make_shared<RobotConstraintManager>(robot_, std::make_shared<VFIConfigurationFileYaml>(),
+                                                                  config_file_, false,
+                                                                  VFI_Framework::LEVEL::ACCELERATIONS);
+        rcm->set_vfi_gains("C2", 3.0, 1.0);
+        rcm->set_vfi_gains("C5", 3.0, 2.0);
+        rcm->set_vfi_gains("C6", 3.0, 2.0);
+        return rcm;
+    }
+};
+
+TEST_F(RobotConstraintManagerV3AccelerationTest, MatchesVfiManager)
+{
+    const auto rcm = make_acceleration_rcm();
+    for (const auto& tag : unsupported_tags_)
+        rcm->disable_vfi(tag);
+    // The configuration limits are not included, even if they are defined.
+    rcm->set_configuration_limits({-VectorXd::Ones(7), VectorXd::Ones(7)});
+    rcm->set_configuration_velocity_limits({-VectorXd::Ones(7), VectorXd::Ones(7)});
+    const auto [A, b] = rcm->get_inequality_constraints(q_home_, q_dot_);
+    ASSERT_EQ(A.rows(), 3);
+
+    // The VFIs are built in the order of get_vfi_tags(), and every VFI keeps its stack position.
+    VFI_manager reference(7, VFI_Framework::LEVEL::ACCELERATIONS);
+    const auto tags = rcm->get_vfi_tags();
+    for (std::size_t i = 0; i < tags.size(); i++)
+    {
+        if (std::find(unsupported_tags_.begin(), unsupported_tags_.end(), tags.at(i)) == unsupported_tags_.end())
+            reference.add_vfi_constraint(rcm->get_vfi_build_data(tags.at(i)), i, robot_, q_home_, q_dot_, robot_, q_home_, q_dot_);
+    }
+    const auto [A_ref, b_ref] = reference.get_inequality_constraints();
+    EXPECT_EQ(A, A_ref);
+    EXPECT_EQ(b, b_ref);
+}
+
+TEST_F(RobotConstraintManagerV3AccelerationTest, VelocityLevelIgnoresConfigurationVelocities)
+{
+    // For LEVEL::VELOCITIES, the overload with q_dot builds the VFIs only, as get_inequality_constraints(q, false, false).
+    const auto rcm = make_rcm();
+    rcm->set_configuration_limits({-VectorXd::Ones(7), VectorXd::Ones(7)});
+    rcm->set_configuration_velocity_limits({-VectorXd::Ones(7), VectorXd::Ones(7)});
+    const auto [A, b] = rcm->get_inequality_constraints(q_home_, false, false);
+    const auto [A_q_dot, b_q_dot] = rcm->get_inequality_constraints(q_home_, q_dot_);
+    EXPECT_EQ(A, A_q_dot);
+    EXPECT_EQ(b, b_q_dot);
+}
+
+TEST_F(RobotConstraintManagerV3AccelerationTest, RejectsInvalidArguments)
+{
+    const auto rcm = make_acceleration_rcm();
+    for (const auto& tag : unsupported_tags_)
+        rcm->disable_vfi(tag);
+    EXPECT_THROW(rcm->get_inequality_constraints(q_home_, VectorXd()), std::runtime_error);
+
+    // The derivative gain is not set
+    rcm->set_vfi_gains("C5", 0.0, 2.0);
+    try {
+        rcm->get_inequality_constraints(q_home_, q_dot_);
+        FAIL() << "Expected std::runtime_error";
+    } catch (const std::runtime_error& e) {
+        EXPECT_NE(std::string(e.what()).find("TAG=\"C5\""), std::string::npos) << e.what();
+    }
+}
+
+TEST_F(RobotConstraintManagerV3AccelerationTest, UnsupportedVfiThrowsWithoutLeavingConstraints)
+{
+    const auto rcm = make_acceleration_rcm();
+    try {
+        rcm->get_inequality_constraints(q_home_, q_dot_);
+        FAIL() << "Expected std::runtime_error";
+    } catch (const std::runtime_error& e) {
+        EXPECT_NE(std::string(e.what()).find("not supported yet"), std::string::npos) << e.what();
+        EXPECT_NE(std::string(e.what()).find("disable_vfi()"), std::string::npos) << e.what();
+    }
+
+    // The constraints added before the exception are discarded.
+    for (const auto& tag : unsupported_tags_)
+        rcm->disable_vfi(tag);
+    const auto [A, b] = rcm->get_inequality_constraints(q_home_, q_dot_);
+
+    const auto reference = make_acceleration_rcm();
+    for (const auto& tag : unsupported_tags_)
+        reference->disable_vfi(tag);
+    const auto [A_ref, b_ref] = reference->get_inequality_constraints(q_home_, q_dot_);
+    EXPECT_EQ(A, A_ref);
+    EXPECT_EQ(b, b_ref);
 }
 
 } // namespace

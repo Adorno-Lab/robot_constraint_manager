@@ -52,7 +52,7 @@ public:
         VFI_Framework::DIRECTION direction;
         double safe_distance;
         double buffer;
-        double vfi_gain;
+        double vfi_gain; // proportional gain
         int joint_index_one;
         int joint_index_two;
         int robot_index_one;
@@ -64,6 +64,9 @@ public:
         DQ workspace_derivative;
         std::vector<DQ> environment_poses;
         std::string tag;
+        // The gain that multiplies the time derivative of the distance in second-order VFIs (LEVEL::ACCELERATIONS).
+        // In that case, vfi_gain multiplies the distance error. See VFI_manager::_add_vfi_constraint().
+        double vfi_derivative_gain = 0;
     };
 
 protected:
@@ -74,6 +77,16 @@ protected:
         double square_distance_error;
         double line_to_line_angle_rad;
         VFI_Framework::VFI_CLASS vfi_class;
+    };
+
+    // The geometry of a VFI, which is everything required to assemble its inequality constraint.
+    struct VFI_DISTANCE_DATA{
+        MatrixXd Jd;        // The distance Jacobian
+        double error;       // The distance error, in the units used by the VFI (e.g., square distance)
+        double buffer;      // The buffer, in the same units as the error
+        double residual;    // The residual
+        double Jd_dot_q_dot = 0; // The term Jd_dot*q_dot of second-order VFIs, for a static workspace. Zero for first-order VFIs.
+        VFI_LOG_DATA log;
     };
 
     std::unordered_map<std::string, int> tag_stack_position_list_;
@@ -99,6 +112,87 @@ protected:
                              const double& buffer);
         //vfi_gain*(square_error) + residual
 
+    void _add_vfi_constraint(const VFI_DISTANCE_DATA& data,
+                             const double& vfi_gain,
+                             const double& vfi_derivative_gain,
+                             const VectorXd& q_dot,
+                             const DIRECTION& direction);
+
+    void _add_vfi_constraint_from_build_data(const VFI_BUILD_DATA& build_data,
+                                             const int& stack_position,
+                                             const std::shared_ptr<DQ_Kinematics>& robot_1,
+                                             const VectorXd &q1,
+                                             const VectorXd &q1_dot,
+                                             const std::shared_ptr<DQ_Kinematics>& robot_2,
+                                             const VectorXd &q2,
+                                             const VectorXd &q2_dot);
+
+    void _check_second_order_gains(const std::string& tag,
+                                   const double& vfi_gain,
+                                   const double& vfi_derivative_gain) const;
+    void _throw_if_second_order(const std::string& message) const;
+
+    VFI_DISTANCE_DATA _compute_rpoint_to_point(const DQ& robot_pose,
+                                               const MatrixXd& robot_pose_jacobian,
+                                               const DQ& workspace_pose,
+                                               const DQ& workspace_derivative,
+                                               const double& safe_distance,
+                                               const double& buffer,
+                                               const MatrixXd& robot_pose_jacobian_derivative = MatrixXd(),
+                                               const VectorXd& q_dot = VectorXd()) const;
+
+    VFI_DISTANCE_DATA _compute_rpoint_to_plane(const DQ& robot_pose,
+                                               const MatrixXd& robot_pose_jacobian,
+                                               const DQ& workspace_pose,
+                                               const DQ& workspace_attached_direction,
+                                               const DQ& workspace_derivative,
+                                               const double& safe_distance,
+                                               const double& buffer,
+                                               const MatrixXd& robot_pose_jacobian_derivative = MatrixXd(),
+                                               const VectorXd& q_dot = VectorXd()) const;
+
+    VFI_DISTANCE_DATA _compute_rpoint_to_line(const DQ& robot_pose,
+                                              const MatrixXd& robot_pose_jacobian,
+                                              const DQ& workspace_pose,
+                                              const DQ& workspace_attached_direction,
+                                              const DQ& workspace_derivative,
+                                              const double& safe_distance,
+                                              const double& buffer,
+                                              const MatrixXd& robot_pose_jacobian_derivative = MatrixXd(),
+                                              const VectorXd& q_dot = VectorXd()) const;
+
+    VFI_DISTANCE_DATA _compute_rline_to_line_angle(const DQ& robot_pose,
+                                                   const MatrixXd& robot_pose_jacobian,
+                                                   const DQ& robot_attached_direction,
+                                                   const DQ& workspace_pose,
+                                                   const DQ& workspace_attached_direction,
+                                                   const DQ& workspace_derivative,
+                                                   const double& safe_distance,
+                                                   const double& buffer,
+                                                   const MatrixXd& robot_pose_jacobian_derivative = MatrixXd(),
+                                                   const VectorXd& q_dot = VectorXd()) const;
+
+    VFI_DISTANCE_DATA _compute_rpoint_to_rpoint(const DQ& robot_pose_one,
+                                                const MatrixXd& robot_pose_jacobian_one,
+                                                const DQ& robot_pose_two,
+                                                const MatrixXd& robot_pose_jacobian_two,
+                                                const double& safe_distance,
+                                                const MatrixXd& robot_pose_jacobian_derivative_one = MatrixXd(),
+                                                const MatrixXd& robot_pose_jacobian_derivative_two = MatrixXd(),
+                                                const VectorXd& q_dot = VectorXd()) const;
+
+    VFI_DISTANCE_DATA _compute_environment_to_robot_data(const VFI_CLASS& vfi_class,
+                                                         const DQ& robot_pose,
+                                                         const MatrixXd& robot_pose_jacobian,
+                                                         const DQ& robot_attached_direction,
+                                                         const DQ& workspace_pose,
+                                                         const DQ& workspace_attached_direction,
+                                                         const DQ& workspace_derivative,
+                                                         const double& safe_distance,
+                                                         const double& buffer,
+                                                         const MatrixXd& robot_pose_jacobian_derivative = MatrixXd(),
+                                                         const VectorXd& q_dot = VectorXd()) const;
+
     VectorXd q_dot_min_ = VectorXd::Zero(0);
     VectorXd q_dot_max_ = VectorXd::Zero(0);
     VectorXd q_min_ = VectorXd::Zero(0);
@@ -111,6 +205,11 @@ protected:
                                                                const VectorXd &q,
                                                                const int& index,
                                                                const DQ& offset);
+    MatrixXd _get_robot_pose_jacobian_derivative(const std::shared_ptr<DQ_Kinematics>& robot,
+                                                 const VectorXd &q,
+                                                 const VectorXd &q_dot,
+                                                 const int& index,
+                                                 const DQ& offset);
 
 public:
     VFI_manager()=delete;
@@ -123,6 +222,15 @@ public:
                             const VectorXd &q1,
                             const std::shared_ptr<DQ_Kinematics>& robot_2,
                             const VectorXd &q2);
+
+    void add_vfi_constraint(const VFI_BUILD_DATA& build_data,
+                            const int& stack_position,
+                            const std::shared_ptr<DQ_Kinematics>& robot_1,
+                            const VectorXd &q1,
+                            const VectorXd &q1_dot,
+                            const std::shared_ptr<DQ_Kinematics>& robot_2,
+                            const VectorXd &q2,
+                            const VectorXd &q2_dot);
 
     [[deprecated]]
     void add_vfi_constraint(const std::string& tag,

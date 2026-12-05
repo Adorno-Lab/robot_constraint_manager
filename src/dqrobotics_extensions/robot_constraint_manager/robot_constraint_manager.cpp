@@ -209,18 +209,9 @@ void RobotConstraintManager::_add_build_data(const VFI_manager::VFI_BUILD_DATA &
 }
 
 /**
- * @brief RobotConstraintManager::_create_build_data creates the build data of the VFIs defined in a
- *        version 2 configuration file. This method is deprecated and kept for backward compatibility.
- *        Use _create_build_data_v2() instead.
- */
-void RobotConstraintManager::_create_build_data()
-{
-    _create_build_data_v2();
-}
-
-/**
  * @brief RobotConstraintManager::_create_build_data_v2 creates the build data of the VFIs defined in a
  *        version 2 configuration file. The primitive offsets and the workspace poses are obtained from CoppeliaSim.
+ * @deprecated Used only by the deprecated constructors. Remove it together with them.
  */
 void RobotConstraintManager::_create_build_data_v2()
 {
@@ -424,7 +415,8 @@ void RobotConstraintManager::add_inequality_constraint(const MatrixXd &A, const 
 
 
 /**
- * @brief RobotConstraintManager::_check_unit throws an exception if the input string is not
+ * @brief RobotConstraintManager::_check_unit throws an exception if the input string is not DEG or RAD.
+ * @deprecated Used only by the deprecated constructors. Remove it together with them.
  */
 void RobotConstraintManager::_check_unit(const std::string &unit)
 {
@@ -447,82 +439,93 @@ void RobotConstraintManager::_check_unit(const std::string &unit)
  * @param include_configuration_constraints
  * @param include_configuration_velocity_constraints
  * @return A tuple containing the  desired VFIs constraints. For instance, given the constraints A*x <= b, this method returns {A,b}.
+ * @note The configuration limits and the configuration velocity limits are kept for backward compatibility with
+ *       LEVEL::VELOCITIES. The joint limits are expected to be handled by the controller. For LEVEL::ACCELERATIONS,
+ *       use get_inequality_constraints(q, q_dot).
  */
 std::tuple<MatrixXd, VectorXd> RobotConstraintManager::get_inequality_constraints(const VectorXd &q,
                                                                                   const bool &include_configuration_constraints,
                                                                                   const bool &include_configuration_velocity_constraints)
 {
-    if (include_configuration_constraints)
-        VFI_M_->add_configuration_limits(configuration_limit_constraint_gain_, q);
-    if (include_configuration_velocity_constraints)
-        VFI_M_->add_configuration_velocity_limits();
+    return _get_inequality_constraints(q, VectorXd(), include_configuration_constraints,
+                                       include_configuration_velocity_constraints);
+}
 
-    // VFI_manager requires each tag to keep the same stack position across calls. Therefore, the position
-    // counts every VFI, including the disabled ones, so enabling or disabling a VFI does not shift the others.
-    int stack_position = 0;
-    for (const auto& [tag, data] : vfi_build_data_map_)
-    {
-        if (vfi_enable_status_map_.at(tag))
+/**
+ * @brief RobotConstraintManager::get_inequality_constraints creates and returns the VFIs inequalities using the
+ *                     configuration velocities, which are required by second-order VFIs (LEVEL::ACCELERATIONS).
+ *                     Unlike the overload without the configuration velocities, it does not include the configuration
+ *                     limits and the configuration velocity limits, which are expected to be handled by the controller.
+ *
+ *                     For LEVEL::VELOCITIES, the configuration velocities are not used, and the constraints are the
+ *                     same as the ones of get_inequality_constraints(q, false, false).
+ *
+ *                     For LEVEL::ACCELERATIONS, the constraints are given in terms of the configuration accelerations,
+ *                     and the gains of each VFI are set with set_vfi_gains(). The VFI classes that do not support
+ *                     second-order VFIs yet must be disabled with disable_vfi().
+ *
+ * @param q The robot configuration.
+ * @param q_dot The robot configuration velocities.
+ * @return A tuple containing the  desired VFIs constraints. For instance, given the constraints A*x <= b, this method returns {A,b}.
+ */
+std::tuple<MatrixXd, VectorXd> RobotConstraintManager::get_inequality_constraints(const VectorXd &q,
+                                                                                  const VectorXd &q_dot)
+{
+    if (q_dot.size() == 0)
+        throw std::runtime_error("RobotConstraintManager::get_inequality_constraints: q_dot is empty.");
+    return _get_inequality_constraints(q, q_dot, false, false);
+}
+
+/**
+ * @brief RobotConstraintManager::_get_inequality_constraints creates and returns the VFIs inequalities.
+ * @param q The robot configuration.
+ * @param q_dot The robot configuration velocities. If empty, the VFI_manager methods without them are used.
+ * @param include_configuration_constraints
+ * @param include_configuration_velocity_constraints
+ * @return A tuple containing the  desired VFIs constraints. For instance, given the constraints A*x <= b, this method returns {A,b}.
+ */
+std::tuple<MatrixXd, VectorXd> RobotConstraintManager::_get_inequality_constraints(const VectorXd &q,
+                                                                                   const VectorXd &q_dot,
+                                                                                   const bool &include_configuration_constraints,
+                                                                                   const bool &include_configuration_velocity_constraints)
+{
+    try {
+        if (include_configuration_constraints)
+            VFI_M_->add_configuration_limits(configuration_limit_constraint_gain_, q);
+        if (include_configuration_velocity_constraints)
+            VFI_M_->add_configuration_velocity_limits();
+
+        // VFI_manager requires each tag to keep the same stack position across calls. Therefore, the position
+        // counts every VFI, including the disabled ones, so enabling or disabling a VFI does not shift the others.
+        int stack_position = 0;
+        for (const auto& [tag, data] : vfi_build_data_map_)
         {
-            VFI_M_->add_vfi_constraint(data, stack_position, robot_, q, robot_, q);
-            computed_vfi_tags_.insert(tag);
+            if (vfi_enable_status_map_.at(tag))
+            {
+                if (q_dot.size() == 0)
+                {
+                    VFI_M_->add_vfi_constraint(data, stack_position, robot_, q, robot_, q);
+                }
+                else
+                {
+                    try {
+                        VFI_M_->add_vfi_constraint(data, stack_position, robot_, q, q_dot, robot_, q, q_dot);
+                    } catch (const std::exception& e) {
+                        std::string message = "RobotConstraintManager::get_inequality_constraints: VFI TAG=\"" + tag + "\": " + e.what();
+                        if (level_ == VFI_Framework::LEVEL::ACCELERATIONS)
+                            message += " If the VFI class does not support LEVEL::ACCELERATIONS yet, disable the VFI with disable_vfi().";
+                        throw std::runtime_error(message);
+                    }
+                }
+                computed_vfi_tags_.insert(tag);
+            }
+            stack_position++;
         }
-        stack_position++;
+    } catch (...) {
+        // Discard the constraints added before the exception. Otherwise, the next call would return them.
+        VFI_M_->get_inequality_constraints();
+        throw;
     }
-    /*
-    for (int i = 0; i<n; i++)
-    {
-        VFI_M_->add_vfi_constraint(vfi_build_data_list.at(i),i,robot_,q,robot_,q);
-
-
-        if (vfi_build_data_list.at(i).vfi_type == VFI_manager::VFI_TYPE::ENVIRONMENT_TO_ROBOT)
-        {
-            const int index = vfi_build_data_list.at(i).joint_index_one;
-            const DQ offset = vfi_build_data_list.at(i).primitive_offsets_one.at(0);
-            DQ x = (robot_->fkm(q, index))*offset;
-            MatrixXd J = haminus8(offset)*robot_->pose_jacobian(q, index);
-            if (J.cols() != robot_dim)
-                J = DQ_robotics_extensions::Numpy::resize(J, J.rows(), robot_dim);
-
-
-            VFI_M_->add_vfi_constraint(vfi_build_data_list.at(i).tag,
-                                       i,
-                                       vfi_build_data_list.at(i).direction,
-                                       vfi_build_data_list.at(i).vfi_class,
-                                       vfi_build_data_list.at(i).safe_distance,
-                                       vfi_build_data_list.at(i).vfi_gain,
-                                       J,
-                                       x,
-                                       vfi_build_data_list.at(i).robot_attached_direction,
-                                       vfi_build_data_list.at(i).environment_poses.at(0), // x_workspace
-                                       vfi_build_data_list.at(i).environment_attached_direction,
-                                       vfi_build_data_list.at(i).workspace_derivative);
-        }
-        else{ //vfi_mode_list_.at(i) == VFI_manager::VFI_MODE::ROBOT_TO_ROBOT
-            const int index_1 = vfi_build_data_list.at(i).joint_index_one;
-            const DQ offset_1 = vfi_build_data_list.at(i).primitive_offsets_one.at(0);
-
-            DQ x1 =  (robot_->fkm(q, index_1))*offset_1;
-            MatrixXd J1 = haminus8(offset_1)*robot_->pose_jacobian(q, index_1);
-
-            const int index_2 = vfi_build_data_list.at(i).joint_index_two;
-            const DQ offset_2 = vfi_build_data_list.at(i).primitive_offsets_two.at(0);
-
-            DQ x2 =  (robot_->fkm(q, index_2))*offset_2;
-            MatrixXd J2 = haminus8(offset_2)*robot_->pose_jacobian(q, index_2);
-
-            VFI_M_->add_vfi_constraint(vfi_build_data_list.at(i),i,robot_,q,robot_,q);
-
-
-            VFI_M_->add_vfi_rpoint_to_rpoint(vfi_build_data_list.at(i).tag,
-                                             i,
-                                             vfi_build_data_list.at(i).safe_distance,
-                                             vfi_build_data_list.at(i).vfi_gain,
-                                             {J1, x1},
-                                             {J2, x2});
-
-        }
-    }*/
     return VFI_M_->get_inequality_constraints();
 }
 
@@ -587,10 +590,22 @@ RobotConstraintManager::YAML_RAW_DATA RobotConstraintManager::get_raw_yaml_data(
 /**
  * @brief RobotConstraintManager::get_data returns the data from a version 2 configuration file.
  *        For version 3 files, use get_data_v3().
+ * @deprecated Version 2 files require the deprecated constructors. Use get_data_v3() instead.
  * @param tag The tag of the constraint.
  * @return the data of the constraint.
  */
 VFIConfigurationFile::Data RobotConstraintManager::get_data(const std::string& tag) const
+{
+    return _get_data_v2(tag);
+}
+
+/**
+ * @brief RobotConstraintManager::_get_data_v2 returns the data from a version 2 configuration file. It is used
+ *        internally instead of the deprecated get_data().
+ * @param tag The tag of the constraint.
+ * @return the data of the constraint.
+ */
+VFIConfigurationFile::Data RobotConstraintManager::_get_data_v2(const std::string& tag) const
 {
     if (vfi_file_version_ == 3)
         throw std::runtime_error("Invalid call. get_data() supports only version 2 files. Use get_data_v3() instead.");
@@ -646,21 +661,34 @@ VFIConfigurationFile::BASE_DATA RobotConstraintManager::_get_base_data(const std
     auto to_base_data = [](const auto& d) -> VFIConfigurationFile::BASE_DATA { return d; };
     if (vfi_file_version_ == 3)
         return std::visit(to_base_data, get_data_v3(tag));
-    return std::visit(to_base_data, get_data(tag));
+    return std::visit(to_base_data, _get_data_v2(tag));
 }
 
 /**
- * @brief RobotConstraintManager::get_buffer
+ * @brief RobotConstraintManager::_get_vfi_build_data returns the data used to build the VFI. Unlike
+ *        get_vfi_build_data(), it throws a std::runtime_error with the method name if the tag is not found.
+ * @param tag The tag of the constraint.
+ * @param method_name The name of the calling method, which is used in the exception message.
+ * @return A VFI_BUILD_DATA struct.
+ */
+VFI_manager::VFI_BUILD_DATA RobotConstraintManager::_get_vfi_build_data(const std::string &tag,
+                                                                       const std::string &method_name) const
+{
+    const auto search = vfi_build_data_map_.find(tag);
+    if (search == vfi_build_data_map_.end())
+        throw std::runtime_error("RobotConstraintManager::" + method_name + ": VFI TAG=\"" + tag + "\" not found!");
+    return search->second;
+}
+
+/**
+ * @brief RobotConstraintManager::get_buffer returns the buffer used to build the VFI. It is the one of the
+ *        configuration file, unless it was updated with update_vfi_buffer().
  * @param tag The tag of the constraint.
  * @return the buffer
  */
 double RobotConstraintManager::get_buffer(const std::string &tag) const
 {
-    try {
-        return _get_base_data(tag).buffer;
-    }catch (const std::exception& e) {
-        throw std::runtime_error(e.what());
-    }
+    return _get_vfi_build_data(tag, "get_buffer").buffer;
 }
 
 /**
@@ -678,17 +706,25 @@ double RobotConstraintManager::get_safe_distance(const std::string &tag) const
 }
 
 /**
- * @brief RobotConstraintManager::get_vfi_gain
+ * @brief RobotConstraintManager::get_vfi_gain returns the gain of the distance error used to build the VFI. It is the
+ *        one of the configuration file, unless it was updated with set_vfi_gain() or set_vfi_gains().
  * @param tag The tag of the constraint.
  * @return The VFI gain
  */
 double RobotConstraintManager::get_vfi_gain(const std::string &tag) const
 {
-    try {
-        return _get_base_data(tag).vfi_gain;
-    }catch (const std::exception& e) {
-        throw std::runtime_error(e.what());
-    }
+    return _get_vfi_build_data(tag, "get_vfi_gain").vfi_gain;
+}
+
+/**
+ * @brief RobotConstraintManager::get_vfi_derivative_gain returns the gain of the time derivative of the distance,
+ *        which is used by second-order VFIs (LEVEL::ACCELERATIONS). It is zero unless it was set with set_vfi_gains().
+ * @param tag The tag of the constraint.
+ * @return The VFI derivative gain
+ */
+double RobotConstraintManager::get_vfi_derivative_gain(const std::string &tag) const
+{
+    return _get_vfi_build_data(tag, "get_vfi_derivative_gain").vfi_derivative_gain;
 }
 
 /**
@@ -770,7 +806,7 @@ std::vector<std::string> RobotConstraintManager::get_entity_one_or_entity_enviro
     try {
         if (vfi_file_version_ == 3)
             return std::visit(get_names, get_data_v3(tag));
-        return std::visit(get_names, get_data(tag));
+        return std::visit(get_names, _get_data_v2(tag));
     } catch (const std::exception& e) {
         throw std::runtime_error(std::string("Failed to get entities for tag '") + tag + "': " + e.what());
     }
@@ -799,7 +835,7 @@ std::vector<std::string> RobotConstraintManager::get_entity_two_or_entity_robot_
     try {
         if (vfi_file_version_ == 3)
             return std::visit(get_names, get_data_v3(tag));
-        return std::visit(get_names, get_data(tag));
+        return std::visit(get_names, _get_data_v2(tag));
     } catch (const std::exception& e) {
         throw std::runtime_error(std::string("Failed to get entities for tag '") + tag + "': " + e.what());
     }
@@ -874,6 +910,7 @@ void RobotConstraintManager::show_vfi_build_data(const std::string &tag) const
         std::cout<<"Safe distance:                   "<<data.safe_distance<<std::endl;
         std::cout<<"buffer:                          "<<data.buffer<<std::endl;
         std::cout<<"VFI gain:                        "<<data.vfi_gain<<std::endl;
+        std::cout<<"VFI derivative gain:             "<<data.vfi_derivative_gain<<std::endl;
         std::cout<<"Joint index one:                 "<<data.joint_index_one<<std::endl;
         std::cout<<"Joint index two:                 "<<data.joint_index_two<<std::endl;
         std::cout<<"primitive_offset_one:            "<<data.primitive_offsets_one.at(0)<<std::endl;
@@ -1059,6 +1096,43 @@ void RobotConstraintManager::update_vfi_buffer(const std::string& tag, const dou
 }
 
 /**
+ * @brief RobotConstraintManager::set_vfi_gain sets the gain of the distance error of the desired VFI.
+ *        For second-order VFIs (LEVEL::ACCELERATIONS), consider set_vfi_gains().
+ * @param tag The tag of the constraint.
+ * @param vfi_gain The gain of the distance error.
+ */
+void RobotConstraintManager::set_vfi_gain(const std::string &tag, const double &vfi_gain)
+{
+    VFI_manager::VFI_BUILD_DATA data = _get_vfi_build_data(tag, "set_vfi_gain");
+    data.vfi_gain = vfi_gain;
+    vfi_build_data_map_.insert_or_assign(tag, data);
+}
+
+/**
+ * @brief RobotConstraintManager::set_vfi_gains sets the gains of the desired second-order VFI (LEVEL::ACCELERATIONS),
+ *        which is given by
+ *              d_ddot >= -eta_1*d_dot - eta_2*d_error.
+ *        See Eq. (6) of
+ *              J. J. Quiroz-Omaña and B. V. Adorno,
+ *              Whole-Body Control With (Self) Collision Avoidance Using Vector Field Inequalities,
+ *              in IEEE Robotics and Automation Letters, vol. 4, no. 4, pp. 4048-4053, Oct. 2019, doi: 10.1109/LRA.2019.2928783.
+ *        The gains are required to satisfy eta_1 > 0, eta_2 > 0, and eta_1^2 - 4*eta_2 > 0. They are checked when
+ *        the constraints are built by get_inequality_constraints().
+ * @param tag The tag of the constraint.
+ * @param vfi_derivative_gain The gain of the time derivative of the distance (eta_1).
+ * @param vfi_gain The gain of the distance error (eta_2).
+ */
+void RobotConstraintManager::set_vfi_gains(const std::string &tag,
+                                           const double &vfi_derivative_gain,
+                                           const double &vfi_gain)
+{
+    VFI_manager::VFI_BUILD_DATA data = _get_vfi_build_data(tag, "set_vfi_gains");
+    data.vfi_derivative_gain = vfi_derivative_gain;
+    data.vfi_gain = vfi_gain;
+    vfi_build_data_map_.insert_or_assign(tag, data);
+}
+
+/**
  * @brief RobotConstraintManager::set_vfi_status Enable or disable a VFI constraint by its tag
  *
  * @param tag   VFI constraint identifier (must exist in the system)
@@ -1101,6 +1175,8 @@ void RobotConstraintManager::disable_vfi(const std::string &tag)
 /**
  * @brief RobotConstraintManager::get_configuration_limits returns the configuration limits.
  * @return The configuration limits: limits {q_lower_bound, q_upper_bound}
+ * @note Kept for backward compatibility with LEVEL::VELOCITIES. The joint limits are expected to be handled by
+ *       the controller. They are not supported for LEVEL::ACCELERATIONS.
  */
 std::tuple<VectorXd, VectorXd> RobotConstraintManager::get_configuration_limits() const
 {
@@ -1111,6 +1187,8 @@ std::tuple<VectorXd, VectorXd> RobotConstraintManager::get_configuration_limits(
 /**
  * @brief RobotConstraintManager::get_configuration_velocity_limits returns the configuration velocity limits.
  * @return The configuration velocity limits: {q_dot_lower_bound, q_dot_upper_bound}
+ * @note Kept for backward compatibility with LEVEL::VELOCITIES. The joint limits are expected to be handled by
+ *       the controller. They are not supported for LEVEL::ACCELERATIONS.
  */
 std::tuple<VectorXd, VectorXd> RobotConstraintManager::get_configuration_velocity_limits() const
 {
@@ -1121,6 +1199,8 @@ std::tuple<VectorXd, VectorXd> RobotConstraintManager::get_configuration_velocit
 /**
  * @brief RobotConstraintManager::set_configuration_limits sets the configuration limits
  * @param configuration_limits A tuple containing the configuration limits. Example: {q_lower_bound, q_upper_bound}
+ * @note Kept for backward compatibility with LEVEL::VELOCITIES. The joint limits are expected to be handled by
+ *       the controller. They are not supported for LEVEL::ACCELERATIONS.
  */
 void RobotConstraintManager::set_configuration_limits(const std::tuple<VectorXd, VectorXd> &configuration_limits)
 {
@@ -1131,6 +1211,8 @@ void RobotConstraintManager::set_configuration_limits(const std::tuple<VectorXd,
 * @brief RobotConstraintManager::set_configuration_velocity_limits sets the configuration velocity limits
 * @param configuration_velocity_limits A tuple containing the configuration velocity limits.
 *                      Example: {q_dot_lower_bound, q_dot_upper_bound}
+ * @note Kept for backward compatibility with LEVEL::VELOCITIES. The joint limits are expected to be handled by
+ *       the controller. They are not supported for LEVEL::ACCELERATIONS.
 */
 void RobotConstraintManager::set_configuration_velocity_limits(const std::tuple<VectorXd, VectorXd> &configuration_velocity_limits)
 {
@@ -1141,6 +1223,8 @@ void RobotConstraintManager::set_configuration_velocity_limits(const std::tuple<
 /**
  * @brief RobotConstraintManager::set_configuration_limits_gain sets the gain for the configuration constraints.
  * @param configuration_limits_gain
+ * @note Kept for backward compatibility with LEVEL::VELOCITIES. The joint limits are expected to be handled by
+ *       the controller. They are not supported for LEVEL::ACCELERATIONS.
  */
 void RobotConstraintManager::set_configuration_limits_gain(const double& configuration_limits_gain)
 {
@@ -1153,6 +1237,7 @@ void RobotConstraintManager::set_configuration_limits_gain(const double& configu
  * @param object_name The object name on CoppeliaSim
  * @param joint_index The joint index in which the primitive is kinematically attached.
  * @return The desired offset.
+ * @deprecated Used only by the deprecated constructors. Remove it together with them.
  */
 DQ RobotConstraintManager::_get_robot_primitive_offset_from_coppeliasim(const std::string &object_name, const int &joint_index)
 {
@@ -1173,6 +1258,14 @@ DQ RobotConstraintManager::_get_robot_primitive_offset_from_coppeliasim(const st
     return x_offset;
 }
 
+/**
+ * @brief RobotConstraintManager::_get_coppeliasim_offsets computes the offsets of the robot primitives from CoppeliaSim.
+ * @param primitives The object names on CoppeliaSim.
+ * @param robot_index The robot index. It is not used.
+ * @param joint_index The joint index in which the primitives are kinematically attached.
+ * @return The offsets of the primitives.
+ * @deprecated Used only by the deprecated constructors. Remove it together with them.
+ */
 std::vector<DQ> RobotConstraintManager::_get_coppeliasim_offsets(const std::vector<std::string>& primitives,
                                                                  [[maybe_unused]] const int& robot_index,
                                                                  const int& joint_index)
@@ -1187,6 +1280,12 @@ std::vector<DQ> RobotConstraintManager::_get_coppeliasim_offsets(const std::vect
     return offsets;
 }
 
+/**
+ * @brief RobotConstraintManager::_get_workspace_poses reads the poses of the environment primitives from CoppeliaSim.
+ * @param entity_environment_primitives The object names on CoppeliaSim.
+ * @return The poses of the primitives.
+ * @deprecated Used only by the deprecated constructors. Remove it together with them.
+ */
 std::vector<DQ> RobotConstraintManager::_get_workspace_poses(const std::vector<std::string>& entity_environment_primitives)
 {
     const int n = entity_environment_primitives.size();
@@ -1197,9 +1296,9 @@ std::vector<DQ> RobotConstraintManager::_get_workspace_poses(const std::vector<s
     return poses;
 }
 
-//This is used by an old constructor of the class. It will be deprecated
 /**
- * @brief RobotConstraintManager::_initial_settings reads the yaml file used to build the VFIs.
+ * @brief RobotConstraintManager::_initial_settings reads the legacy yaml file used to build the VFIs.
+ * @deprecated Used only by the deprecated constructors. Remove it together with them.
  */
 void RobotConstraintManager::_initial_settings()
 {
